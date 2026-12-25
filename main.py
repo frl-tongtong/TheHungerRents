@@ -77,17 +77,26 @@ def db_upsert(table, data):
     url = f"{SUPABASE_URL}/rest/v1/{table}"
     headers = {**HEADERS, "Prefer": "resolution=merge-duplicates,return=representation"}
     data["modified_at"] = datetime.now(timezone.utc).isoformat()
-    r = httpx.post(url, headers=headers, json=data)
-    if r.status_code not in (200, 201):
-        logger.error(f"db_upsert failed: {r.status_code} {r.text}")
-        return False
-    return True
+    try:
+        r = httpx.post(url, headers=headers, json=data)
+        if r.status_code in (200, 201):
+            return True
+        logger.error(f"db_upsert {table} failed: {r.status_code} {r.text[:200]}")
+    except Exception as e:
+        logger.error(f"db_upsert {table} exception: {e}")
+    return False
 
 
 def db_update(table, data, filters):
     url = f"{SUPABASE_URL}/rest/v1/{table}"
-    r = httpx.patch(url, headers=HEADERS, json=data, params=filters)
-    return r.status_code in (200, 204)
+    try:
+        r = httpx.patch(url, headers=HEADERS, json=data, params=filters)
+        if r.status_code in (200, 204):
+            return True
+        logger.error(f"db_update {table} failed: {r.status_code} {r.text[:200]}")
+    except Exception as e:
+        logger.error(f"db_update {table} exception: {e}")
+    return False
 
 
 # ─── Budget Parser ──────────────────────────────────────────
@@ -262,13 +271,22 @@ async def wbs_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     budget = context.user_data.get("budget", 99999)
     zimmer = context.user_data.get("zimmer", "egal")
 
-    db_upsert("user_preferences", {
+    saved = db_upsert("user_preferences", {
         "user_id": user_id,
         "budget": budget,
         "zimmer": zimmer,
         "wbs": wbs,
         "active": True,
     })
+    if not saved:
+        # Stay in this step, so tapping an answer again retries the save
+        await query.message.reply_text(
+            "⚠️ Deine Einstellungen konnten nicht gespeichert werden. "
+            "Bitte warte kurz und tippe deine Antwort noch einmal an:\n\n"
+            "📋 Hast du einen Wohnberechtigungsschein (WBS)?",
+            reply_markup=wbs_keyboard()
+        )
+        return WBS
 
     wbs_info = "📋 WBS: ja\n" if wbs else "📋 WBS: nein\n"
 
@@ -302,7 +320,9 @@ async def pause(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if result:
         current = result[0]["active"]
         new_state = not current
-        db_update("user_preferences", {"active": new_state}, {"user_id": f"eq.{user_id}"})
+        if not db_update("user_preferences", {"active": new_state}, {"user_id": f"eq.{user_id}"}):
+            await update.message.reply_text("⚠️ Datenbankfehler — bitte kurz warten und erneut versuchen.")
+            return
         if new_state:
             await update.message.reply_text("▶️ Benachrichtigungen wieder aktiv!")
         else:

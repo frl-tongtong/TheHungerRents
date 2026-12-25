@@ -202,8 +202,7 @@ async def scrape_swg():
                     bezirk_name = h1_text.split(" - ")[0].strip() if h1_text else ""
                     l["bezirk"] = f"{bezirk_name}, Dresden" if bezirk_name else "Dresden"
                     l["wbs"] = "wohnberechtigungsschein" in h1_text.lower()
-                    plz_match = re.search(r'\b(01\d{3})\b', r.text)
-                    l["plz"] = plz_match.group(1) if plz_match else ""
+                    l["plz"] = ""  # the only PLZ on the page is SWG's own office address
                 except Exception as e:
                     logger.warning(f"swg: detail fetch failed for {l['url']}: {e}")
                     l["bezirk"] = "Dresden"
