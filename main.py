@@ -4,8 +4,10 @@ import re
 import sys
 import logging
 from datetime import time, datetime, timezone, timedelta
+from enum import Enum
 import httpx
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import BadRequest, NetworkError, RetryAfter
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
     MessageHandler, filters,
@@ -478,11 +480,19 @@ current_listings: list[dict] = []  # everything online as of the last scraper ru
 sent_listings: set[tuple[str, str]] = set()  # (user_id, url), since the last restart
 
 
-async def send_listing(bot, user_id, listing) -> bool:
-    """Send one listing. Skips it (returns False) if this user already got it."""
+class SendResult(Enum):
+    SENT = "sent"
+    ALREADY_SENT = "already sent"
+    RETRY = "retry"                # temporary problem, e.g. a timeout
+    RATE_LIMITED = "rate limited"  # too many messages, stop sending for now
+    FAILED = "failed"              # permanent, e.g. the user blocked the bot
+
+
+async def send_listing(bot, user_id, listing) -> SendResult:
+    """Send one listing, unless this user already got it."""
     key = (str(user_id), listing.get("url", ""))
     if key in sent_listings:
-        return False
+        return SendResult.ALREADY_SENT
     sent_listings.add(key)
 
     # ── Build WBS line for notification ──
@@ -508,23 +518,30 @@ async def send_listing(bot, user_id, listing) -> bool:
     bild = listing.get("bild")
     try:
         if bild:
-            await bot.send_photo(
-                chat_id=user_id, photo=bild, caption=msg,
-                parse_mode="HTML"
-            )
-        else:
-            raise ValueError("no image")
-    except Exception:
-        try:
-            await bot.send_message(
-                chat_id=user_id, text=msg,
-                parse_mode="HTML", disable_web_page_preview=False
-            )
-        except Exception as e:
-            logger.error(f"Could not send to {user_id}: {e}")
-            sent_listings.discard(key)
-            return False
-    return True
+            try:
+                await bot.send_photo(
+                    chat_id=user_id, photo=bild, caption=msg,
+                    parse_mode="HTML"
+                )
+                return SendResult.SENT
+            except RetryAfter:
+                raise
+            except Exception as e:
+                logger.warning(f"Could not send photo to {user_id}, sending text instead: {e}")
+        await bot.send_message(
+            chat_id=user_id, text=msg,
+            parse_mode="HTML", disable_web_page_preview=False
+        )
+        return SendResult.SENT
+    except Exception as e:
+        logger.error(f"Could not send to {user_id}: {e}")
+        sent_listings.discard(key)
+        if isinstance(e, RetryAfter):
+            return SendResult.RATE_LIMITED
+        # BadRequest is a NetworkError too, but trying again won't fix it
+        if isinstance(e, NetworkError) and not isinstance(e, BadRequest):
+            return SendResult.RETRY
+        return SendResult.FAILED
 
 
 async def send_current_matches(context: ContextTypes.DEFAULT_TYPE):
@@ -637,44 +654,57 @@ async def scraper_job(context: ContextTypes.DEFAULT_TYPE):
         logger.info("No new listings found.")
         return
 
-    # Fetch users BEFORE marking as seen: if the user fetch fails we skip
-    # everything and retry next run, so listings are never permanently lost.
+    # If the user fetch fails, skip everything: nothing is marked as seen yet,
+    # so the next run finds the same listings again.
     users = db_get("user_preferences", {"active": "eq.true"})
     if users is None:
         logger.error("scraper_job: could not fetch users — skipping mark-as-seen and notifications (will retry next run)")
         return
 
+    # Mark a listing as seen only after sending it. If Telegram fails, it stays
+    # unseen and the next run tries again; sent_listings keeps users who already
+    # got it from getting it twice.
+    rate_limited = set()  # user IDs that get nothing more in this run
+    retry_count = 0
     async with httpx.AsyncClient(timeout=10) as client:
-        mark_headers = {
-            "apikey": SUPABASE_KEY,
-            "Authorization": f"Bearer {SUPABASE_KEY}",
-            "Content-Type": "application/json",
-        }
         for listing in new_listings:
-            url = listing.get("url")
-            if url:
-                try:
-                    await client.post(
-                        f"{SUPABASE_URL}/rest/v1/seen_listings",
-                        headers=mark_headers,
-                        json={"url": url, "titel": listing.get("titel", "")},
-                    )
-                except Exception as e:
-                    logger.error(f"DB error marking seen: {e}")
+            retry = False
+            for user in users:
+                user_id = user["user_id"]
+                if not filter_listing(listing, user)[0]:
+                    continue
+                if user_id in rate_limited:
+                    retry = True
+                    continue
+                result = await send_listing(context.bot, user_id, listing)
+                if result is SendResult.RATE_LIMITED:
+                    rate_limited.add(user_id)
+                    retry = True
+                elif result is SendResult.RETRY:
+                    retry = True
+                elif result is SendResult.SENT:
+                    await asyncio.sleep(1)  # Telegram allows about 1 message/s per chat
 
-    if not users:
-        logger.info("No active users — listings marked seen, no notifications sent.")
-        return
+            if retry:
+                retry_count += 1
+            else:
+                await mark_seen(client, listing)
 
-    for user in users:
-        user_id = user["user_id"]
+    if retry_count:
+        logger.warning(f"{retry_count} listings could not be sent, retrying next run")
 
-        for listing in new_listings:
-            passes, _ = filter_listing(listing, user)
-            if not passes:
-                continue
 
-            await send_listing(context.bot, user_id, listing)
+async def mark_seen(client, listing):
+    try:
+        r = await client.post(
+            f"{SUPABASE_URL}/rest/v1/seen_listings",
+            headers=HEADERS,
+            json={"url": listing["url"], "titel": listing.get("titel", "")},
+        )
+        if r.status_code not in (200, 201, 409):  # 409: already marked
+            logger.error(f"Could not mark as seen: {r.status_code} {r.text[:200]}")
+    except Exception as e:
+        logger.error(f"DB error marking seen: {e}")
 
 
 # ─── Main ───────────────────────────────────────────────────
