@@ -18,7 +18,7 @@ class Bot:
     def __init__(self, web, monkeypatch):
         self.sent = []       # (method, parameters) for each Telegram call
         self.fail_photos = False
-        self.blocked = False
+        self.fail = None     # function(method, params) returning an error response, exception or None
         self.errors = []
         self.update_id = 0
         web.add(f"{API}/getMe", {"ok": True, "result": {
@@ -41,8 +41,9 @@ class Bot:
     def _telegram(self, request):
         method = request.url.path.rsplit("/", 1)[1]
         params = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
-        if self.blocked:
-            return httpx.Response(403, json={"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked"})
+        failure = self.fail and self.fail(method, params)
+        if failure:
+            return failure
         if method == "sendPhoto" and self.fail_photos:
             return httpx.Response(400, json={"ok": False, "error_code": 400, "description": "Bad Request: wrong photo"})
         self.sent.append((method, params))
@@ -285,12 +286,99 @@ def test_photo_is_used_and_falls_back_to_text(bot, db, scraped):
     assert [method for method, _ in bot.sent] == ["sendPhoto", "sendMessage"]
 
 
-def test_failed_send_is_not_remembered_as_sent(bot, db, scraped):
+# ── Retrying failed messages ─────────────────────────────────
+
+def telegram_error(code, description, **parameters):
+    return httpx.Response(code, json={
+        "ok": False, "error_code": code, "description": description, "parameters": parameters})
+
+
+TOO_MANY = telegram_error(429, "Too Many Requests: retry after 30", retry_after=30)
+
+
+@pytest.mark.parametrize("bild", [None, "https://swg-dresden.de/a.jpg"], ids=["text", "photo"])
+@pytest.mark.parametrize("failure", [
+    httpx.ReadTimeout("slow"), httpx.ConnectError("offline"), telegram_error(502, "Bad Gateway"), TOO_MANY,
+], ids=["timeout", "offline", "http502", "rate_limit"])
+def test_temporary_failure_is_retried_in_the_next_run(bot, db, scraped, failure, bild):
+    db.add_user()
+    scraped([listing(bild=bild)])
+    bot.fail = lambda method, params: failure
+    bot.run_job("scraper_job")
+    assert db.seen == {} and bot.sent == []
+
+    bot.fail = None
+    bot.run_job("scraper_job")
+    assert len(bot.sent) == 1
+    assert list(db.seen) == ["https://swg-dresden.de/1"]
+
+
+@pytest.mark.parametrize("failure", [
+    telegram_error(403, "Forbidden: bot was blocked by the user"), telegram_error(400, "Bad Request: chat not found"),
+], ids=["blocked", "bad_request"])
+def test_permanent_failure_is_not_retried(bot, db, scraped, failure):
     db.add_user()
     scraped([listing()])
-    bot.blocked = True
+    bot.fail = lambda method, params: failure
     bot.run_job("scraper_job")
+    assert list(db.seen) == ["https://swg-dresden.de/1"]
     assert main.sent_listings == set()
+
+
+def test_rate_limit_stops_sending_to_that_user_only(bot, db, scraped):
+    db.add_user("1")
+    db.add_user("2")
+    scraped([listing(1), listing(2), listing(3, preis=5000)])
+    attempts = []
+
+    def fail(method, params):
+        attempts.append(params["chat_id"])
+        return TOO_MANY if params["chat_id"] == "1" else None
+    bot.fail = fail
+    bot.run_job("scraper_job")
+    assert attempts == ["1", "2", "2"]
+    assert list(db.seen) == ["https://swg-dresden.de/3"]  # matches nobody, so nothing to retry
+
+
+def test_rate_limited_photo_is_not_followed_by_a_text(bot, db, scraped):
+    db.add_user()
+    scraped([listing(bild="https://swg-dresden.de/a.jpg")])
+    attempts = []
+
+    def fail(method, params):
+        attempts.append(method)
+        return TOO_MANY
+    bot.fail = fail
+    bot.run_job("scraper_job")
+    assert attempts == ["sendPhoto"]
+
+
+def test_retry_does_not_repeat_messages_that_arrived(bot, db, scraped):
+    db.add_user("1")
+    db.add_user("2")
+    scraped([listing(1), listing(2)])
+    bot.fail = lambda method, params: (
+        httpx.ReadTimeout("slow") if params["chat_id"] == "2" and "dresden.de/1" in params["text"] else None)
+    bot.run_job("scraper_job")
+    assert list(db.seen) == ["https://swg-dresden.de/2"]
+    bot.fail = None
+    scraped([listing(1)])
+    bot.run_job("scraper_job")
+    assert len(bot.texts("1")) == 2 and len(bot.texts("2")) == 2
+    assert len(db.seen) == 2
+
+
+def test_listing_is_not_sent_again_when_marking_it_seen_failed(bot, db, web, scraped):
+    db.add_user()
+    scraped([listing()])
+    url = "https://db.test/rest/v1/seen_listings"
+    working = web.routes[("POST", url)]
+    web.add(url, httpx.Response(500, text="down"), "POST")
+    bot.run_job("scraper_job")
+    assert db.seen == {}
+    web.add(url, working, "POST")
+    bot.run_job("scraper_job")
+    assert len(bot.sent) == 1 and len(db.seen) == 1
 
 
 # ── Listings already online after setup ──────────────────────

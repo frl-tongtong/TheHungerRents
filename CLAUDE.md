@@ -75,11 +75,13 @@ docker run -e TELEGRAM_TOKEN=... -e SUPABASE_URL=... -e SUPABASE_KEY=... thehung
 scraper_job (every 120s) → run_scraper(): scrape all landlords in parallel
                          → drop URLs already in seen_listings
                          → fetch active users (on failure: abort, retry next run)
-                         → mark all new listings as seen
-                         → filter_listing() per user → Telegram notification
+                         → per listing: filter_listing() per user → Telegram notification
+                                        → mark as seen, unless a send should be retried
 ```
 
-Listings are marked as seen whether or not they match anyone. `scraper_job` therefore never sends listings that were already online when a user registers or changes their criteria.
+`send_listing()` returns a `SendResult`. After a temporary Telegram error (timeout, outage, rate limit) the listing stays unseen, so the next run tries again; after a rate limit, that user gets nothing more in the current run. Permanent errors (bot blocked, message rejected) are not retried. A listing can arrive twice if Telegram delivers it but the reply times out, or if the bot restarts before marking it as seen.
+
+Listings that match nobody are marked as seen too. `scraper_job` therefore never sends listings that were already online when a user registers or changes their criteria.
 
 `send_current_matches` covers that case: finishing `/start` or `/einstellungen` sends up to `MAX_CURRENT_MATCHES` (10) matching listings from the last scraper run, cheapest first. Going through setup again sends the next ones. `sent_listings` prevents repeats, but both it and `current_listings` are in memory only and reset on restart.
 
