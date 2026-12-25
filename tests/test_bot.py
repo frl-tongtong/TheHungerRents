@@ -114,11 +114,30 @@ def scraped(monkeypatch):
 # ── Setup conversation ───────────────────────────────────────
 
 def test_start_saves_preferences(bot, db):
-    bot.talk("/start", ("budget:1000",), ("zimmer:2+",), ("wbs:yes",))
+    bot.talk("/start", ("budget:1000",), ("zimmer:2+",), ("wbs:yes",), ("plattenbau:show",))
     saved = db.users["1"]
     assert (saved["budget"], saved["zimmer"], saved["wbs"], saved["active"]) == (1000, "2+", True, True)
     assert "Einstellungen gespeichert" in bot.texts()[-1]
-    assert bot.jobs("send_current_matches")[0].data == {"user_id": "1", "budget": 1000, "zimmer": "2+", "wbs": True}
+    assert bot.jobs("send_current_matches")[0].data == {
+        "user_id": "1", "budget": 1000, "zimmer": "2+", "wbs": True, "ohne_plattenbau": False}
+
+
+@pytest.mark.parametrize("answer, hidden, summary", [
+    ("plattenbau:hide", True, "Plattenbau: ausblenden"), ("plattenbau:show", False, "Plattenbau: anzeigen"),
+])
+def test_plattenbau_choice_is_saved(bot, db, answer, hidden, summary):
+    bot.talk("/start", ("budget:1000",), ("zimmer:2+",), ("wbs:no",))
+    assert db.users == {}  # nothing is saved before the last question
+    assert "1960–1990" in bot.texts()[-1]
+    bot.talk((answer,))
+    assert db.users["1"]["ohne_plattenbau"] is hidden
+    assert summary in bot.texts()[-1]
+
+
+def test_plattenbau_choice_can_be_changed(bot, db):
+    db.add_user(ohne_plattenbau=True)
+    bot.talk("/einstellungen", ("budget:1000",), ("zimmer:2+",), ("wbs:no",), ("plattenbau:show",))
+    assert db.users["1"]["ohne_plattenbau"] is False
 
 
 WRITE_FAILURES = pytest.mark.parametrize(
@@ -128,14 +147,14 @@ WRITE_FAILURES = pytest.mark.parametrize(
 @WRITE_FAILURES
 def test_failed_save_is_reported_and_can_be_retried(bot, db, failure):
     db.fail_writes = failure
-    bot.talk("/start", ("budget:1000",), ("zimmer:2+",), ("wbs:yes",))
+    bot.talk("/start", ("budget:1000",), ("zimmer:2+",), ("wbs:yes",), ("plattenbau:show",))
     assert db.users == {}
     assert "nicht gespeichert" in bot.texts()[-1]
     assert not any("Einstellungen gespeichert" in text for text in bot.texts())
     assert bot.jobs("send_current_matches") == []
 
     db.fail_writes = None
-    bot.talk(("wbs:yes",))
+    bot.talk(("plattenbau:show",))
     saved = db.users["1"]
     assert (saved["budget"], saved["zimmer"], saved["wbs"]) == (1000, "2+", True)
     assert "Einstellungen gespeichert" in bot.texts()[-1]
@@ -154,18 +173,18 @@ def test_failed_pause_is_reported(bot, db, failure):
 def test_custom_budget_asks_again_until_valid(bot, db):
     bot.talk("/start", ("budget:custom",), "keine Ahnung", "50")
     assert bot.texts()[-1].startswith("🤔")
-    bot.talk("1.100", ("zimmer:egal",), ("wbs:no",))
+    bot.talk("1.100", ("zimmer:egal",), ("wbs:no",), ("plattenbau:show",))
     assert (db.users["1"]["budget"], db.users["1"]["zimmer"], db.users["1"]["wbs"]) == (1100, "egal", False)
 
 
 def test_einstellungen_overwrites_preferences(bot, db):
     db.add_user(budget=500, zimmer="1+")
-    bot.talk("/einstellungen", ("budget:99999",), ("zimmer:3+",), ("wbs:no",))
+    bot.talk("/einstellungen", ("budget:99999",), ("zimmer:3+",), ("wbs:no",), ("plattenbau:show",))
     assert (db.users["1"]["budget"], db.users["1"]["zimmer"]) == (99999, "3+")
 
 
 def test_start_restarts_an_unfinished_setup(bot, db):
-    bot.talk("/start", ("budget:500",), "/start", ("budget:1500",), ("zimmer:1+",), ("wbs:no",))
+    bot.talk("/start", ("budget:500",), "/start", ("budget:1500",), ("zimmer:1+",), ("wbs:no",), ("plattenbau:show",))
     assert db.users["1"]["budget"] == 1500
 
 
@@ -201,6 +220,24 @@ def test_new_listing_goes_only_to_matching_active_users(bot, db, scraped):
     for part in ("Striesen, Dresden (01309)", "2 Zimmer", "800€ warm", "60 m²", "Kein WBS", "SWG",
                  "https://swg-dresden.de/1"):
         assert part in message["text"]
+
+
+def test_new_plattenbau_goes_only_to_users_who_want_it(bot, db, scraped):
+    db.add_user("1", ohne_plattenbau=True)
+    db.add_user("2", ohne_plattenbau=False)
+    db.add_user("3")  # saved before the option existed
+    scraped([listing(1, baujahr=1978), listing(2, baujahr=1928), listing(3, baujahr=None)])
+    bot.run_job("scraper_job")
+    urls = {chat: [n for n in (1, 2, 3) if any(f"swg-dresden.de/{n}'" in t for t in bot.texts(chat))]
+            for chat in (1, 2, 3)}
+    assert urls == {1: [2, 3], 2: [1, 2, 3], 3: [1, 2, 3]}
+
+
+def test_baujahr_is_shown_only_when_known(bot, db, scraped):
+    db.add_user()
+    scraped([listing(1, baujahr=1928), listing(2)])
+    bot.run_job("scraper_job")
+    assert "Baujahr 1928" in bot.texts()[0] and "Baujahr" not in bot.texts()[1]
 
 
 def test_unknown_values_and_missing_plz_in_message(bot, db, scraped):
@@ -262,7 +299,7 @@ def test_current_matches_cheapest_first_in_batches(bot, db):
     main.current_listings = (
         [listing(99, preis=None)] + [listing(n, preis=900 - n) for n in range(11)] + [listing(50, preis=5000)]
     )
-    bot.talk("/start", ("budget:1000",), ("zimmer:2+",), ("wbs:no",))
+    bot.talk("/start", ("budget:1000",), ("zimmer:2+",), ("wbs:no",), ("plattenbau:show",))
     bot.sent.clear()
     bot.run_job("send_current_matches")
     texts = bot.texts()
@@ -276,8 +313,16 @@ def test_current_matches_cheapest_first_in_batches(bot, db):
     assert "900€ warm" in bot.texts()[1] and "?€ warm" in bot.texts()[2]
 
 
+def test_current_matches_respect_the_plattenbau_choice(bot, db):
+    main.current_listings = [listing(1, baujahr=1978), listing(2, baujahr=1928), listing(3, baujahr=None)]
+    bot.talk("/start", ("budget:1000",), ("zimmer:2+",), ("wbs:no",), ("plattenbau:hide",))
+    bot.sent.clear()
+    bot.run_job("send_current_matches")
+    assert len(bot.texts()) == 3 and not any("Baujahr 1978" in text for text in bot.texts())  # intro + 2
+
+
 def test_current_matches_wait_for_the_first_scraper_run(bot, db):
-    bot.talk("/start", ("budget:1000",), ("zimmer:2+",), ("wbs:no",))
+    bot.talk("/start", ("budget:1000",), ("zimmer:2+",), ("wbs:no",), ("plattenbau:show",))
     bot.sent.clear()
     bot.run_job("send_current_matches")
     assert bot.sent == []

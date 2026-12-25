@@ -40,6 +40,19 @@ def test_wbs(required, has_wbs, expected):
     assert passes({"wbs": required}, wbs=has_wbs) is expected
 
 
+@pytest.mark.parametrize("baujahr, expected", [
+    (1910, True), (1959, True), (1960, False), (1978, False), (1990, False), (1991, True), (None, True),
+])
+def test_plattenbau_is_hidden_only_when_chosen(baujahr, expected):
+    assert passes({"baujahr": baujahr}, ohne_plattenbau=True) is expected
+    assert passes({"baujahr": baujahr}, ohne_plattenbau=False)
+    assert passes({"baujahr": baujahr})  # users saved before the option existed
+
+
+def test_listing_without_baujahr_field_passes():
+    assert passes(ohne_plattenbau=True)
+
+
 def test_reason_names_the_failed_criterion():
     user = {"budget": 1000, "zimmer": "2+", "wbs": False}
     assert filter_listing({"preis": 1200, "zimmer": 2}, user) == (False, "Preis 1200€ > Budget 1000€")

@@ -41,6 +41,8 @@ async def fetch_user():
 async def send_listing(listing: dict):
     wbs_line = "📋 WBS erforderlich\n" if listing.get("wbs") else "📋 Kein WBS erforderlich\n"
 
+    baujahr_line = f"🏗️ Baujahr {listing['baujahr']}\n" if listing.get("baujahr") else ""
+
     plz = listing.get("plz", "")
     location = f"{listing.get('bezirk', '?')} ({plz})" if plz else listing.get("bezirk", "?")
     url = listing.get("url", "")
@@ -50,6 +52,7 @@ async def send_listing(listing: dict):
         f"🚪 {listing.get('zimmer', '?')} Zimmer\n"
         f"💶 {listing.get('preis', '?')}€ warm\n"
         f"📐 {listing.get('groesse', '?')} m²\n"
+        f"{baujahr_line}"
         f"{wbs_line}"
         f"🏢 {listing.get('anbieter', '?')}\n\n"
         f"🔗 <a href='{url}'>Zur Wohnung</a>"

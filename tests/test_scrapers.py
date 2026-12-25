@@ -33,10 +33,11 @@ def test_swg(web):
         </article>""")
     web.add("https://swg-dresden.de/apartment/herzen-40/", """
         <h1>Klotzsche - Wohnquartier Heideblick - Wohnberechtigungsschein pMW erforderlich</h1>
+        <p>Baujahr: 1987</p>
         <footer>Postanschrift: Fechnerstraße 15 · 01139 Dresden</footer>""")
     assert scrape(scraper.scrape_swg) == [{
         "titel": "Alexander-Herzen-Straße 40 / EG", "preis": 365, "zimmer": 1, "groesse": "29.96",
-        "bezirk": "Klotzsche, Dresden", "wbs": True, "anbieter": "SWG",
+        "bezirk": "Klotzsche, Dresden", "wbs": True, "anbieter": "SWG", "baujahr": 1987,
         "plz": "",  # not the 01139 of SWG's office in the footer
         "url": "https://swg-dresden.de/apartment/herzen-40/",
         "bild": "https://swg-dresden.de/wp-content/apartment/a.png",
@@ -52,7 +53,7 @@ def test_swg_keeps_listing_when_detail_page_fails(web):
 
 
 def vonovia_detail(rent, warm):
-    data = escape(json.dumps({"rent": rent, "warmRent": warm}))
+    data = escape(json.dumps({"rent": rent, "warmRent": warm, "constructionYear": "1959"}))
     return f'<div class="estate-detail-page" data-vonovia-data="{data}"></div>'
 
 
@@ -79,7 +80,7 @@ def test_vonovia_paginates_and_uses_warmmiete(web):
     assert len({l["url"] for l in listings}) == 17
     assert listings[0] == {
         "titel": "Wohnung 0", "preis": 1327, "zimmer": 4, "groesse": "95.49",
-        "bezirk": "Dresden OT Innere Altstadt", "plz": "01067", "wbs": False, "anbieter": "Vonovia",
+        "bezirk": "Dresden OT Innere Altstadt", "plz": "01067", "wbs": False, "anbieter": "Vonovia", "baujahr": 1959,
         "url": f"{base}/zuhause-finden/immobilien/flat-0", "bild": "https://cdn.vonovia.de/a.jpg",
     }
 
@@ -100,10 +101,10 @@ def test_wgf(web):
           <a class="twentyone-article-link" href="{base}/wohnungen/gaestewohnung-1"></a>
         </article>""")
     web.add(f"{base}/wohnungen/non-stop-wohnen", """
-        <p><strong>441,29 €</strong><br/>Kaltmiete</p><p><strong>647,29 €</strong><br/>Warmmiete</p>""")
+        <p><strong>441,29 €</strong><br/>Kaltmiete</p><p><strong>647,29 €</strong><br/>Warmmiete</p><p>Baujahr</p><p>1932</p>""")
     assert scrape(scraper.scrape_wgf) == [{
         "titel": "Non - Stop Wohnen!", "preis": 647, "zimmer": 2, "groesse": "60,45",
-        "bezirk": "Döhlen, Freital", "plz": "01705", "wbs": False, "anbieter": "WGF Freital", "bild": None,
+        "bezirk": "Döhlen, Freital", "plz": "01705", "wbs": False, "anbieter": "WGF Freital", "bild": None, "baujahr": 1932,
         "url": f"{base}/wohnungen/non-stop-wohnen#deubener-stra-e-15-01705-freital",
     }]
 
@@ -123,13 +124,13 @@ def test_gewo(web):
     web.add(f"{base}/mieten/wohnungen-suchen",
             gewo_card("a", "Freital<span> – Zauckerode</span>") + gewo_card("b", "Wilsdruff")
             + gewo_card("c", "Freital", art="Stellplatz"))
-    detail = "<li><span>Gesamtmiete (Warm)</span> <span>707,00 €</span></li>"
+    detail = "<li><span>Gesamtmiete (Warm)</span> <span>707,00 €</span></li><li>Baujahr <span>1977</span></li>"
     web.add(f"{base}/detail/a", detail)
     web.add(f"{base}/detail/b", detail + "<p>Wohnberechtigungsschein erforderlich</p>")
     a, b = scrape(scraper.scrape_gewo)
     assert a == {
         "titel": "Titel a", "preis": 707, "zimmer": 2, "groesse": "57,8", "bezirk": "Zauckerode, Freital",
-        "plz": "", "wbs": False, "url": f"{base}/detail/a", "bild": None, "anbieter": "gewo Freital",
+        "plz": "", "wbs": False, "url": f"{base}/detail/a", "bild": None, "anbieter": "gewo Freital", "baujahr": 1977,
     }
     assert (b["bezirk"], b["wbs"]) == ("Wilsdruff", True)
 
@@ -150,11 +151,12 @@ def test_wbv(web):
           <div><h3>1.649,00 EUR</h3><span>Gesamtmiete</span></div>
           <div><h3>123 m²</h3><span>Wohnfläche</span></div>
           <div><h3>5</h3><span>Zimmer</span></div>
-        </div>""", method="POST")
+        </div>
+        <div class="immo_show"><p><strong>Baujahr des Gebäudes</strong><br>1972</p></div>""", method="POST")
     assert scrape(scraper.scrape_wbv) == [{
         "titel": "große 5-Raum-Neubauwohnung im Grünen", "preis": 1649, "zimmer": 5, "groesse": "123",
         "bezirk": "Spitzgrund, Coswig", "plz": "01640", "wbs": False, "url": pdf,
-        "bild": "https://wbv-coswig.ivm-professional.de/a.jpg", "anbieter": "WBV Coswig",
+        "bild": "https://wbv-coswig.ivm-professional.de/a.jpg", "anbieter": "WBV Coswig", "baujahr": 1972,
     }]
 
 

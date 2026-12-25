@@ -1,3 +1,7 @@
+# Buildings from these years are treated as Plattenbauten. Landlords don't
+# label them, so this also covers conventional buildings from that period.
+PLATTENBAU_YEARS = (1960, 1990)
+
 _ZIMMER_MAP = {"1+": 1, "2+": 2, "3+": 3, "egal": 0}
 
 
@@ -21,5 +25,10 @@ def filter_listing(listing: dict, user: dict) -> tuple[bool, str]:
     # ── WBS ──
     if listing.get("wbs") and not user_wbs:
         return False, "WBS erforderlich, Nutzer hat keinen WBS"
+
+    # ── Plattenbau (only if the user opted out; unknown year passes) ──
+    baujahr = listing.get("baujahr")
+    if user.get("ohne_plattenbau") and baujahr and PLATTENBAU_YEARS[0] <= baujahr <= PLATTENBAU_YEARS[1]:
+        return False, f"Plattenbau-Baujahr {baujahr}"
 
     return True, ""

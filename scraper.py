@@ -52,6 +52,13 @@ def parse_zimmer(text):
     return None
 
 
+def parse_baujahr(text):
+    """Find the construction year in a page's text ("Baujahr: 1987",
+    "Baujahr des Gebäudes 1972"). None if it isn't given."""
+    match = re.search(r'Baujahr(?: des Gebäudes)?\s*:?\s*((?:1[89]|20)\d{2})\b', text or "")
+    return int(match.group(1)) if match else None
+
+
 def extract_img(item, base_url):
     img = item.select_one("img")
     if not img:
@@ -202,6 +209,7 @@ async def scrape_swg():
                     bezirk_name = h1_text.split(" - ")[0].strip() if h1_text else ""
                     l["bezirk"] = f"{bezirk_name}, Dresden" if bezirk_name else "Dresden"
                     l["wbs"] = "wohnberechtigungsschein" in h1_text.lower()
+                    l["baujahr"] = parse_baujahr(s.get_text(" ", strip=True))
                     l["plz"] = ""  # the only PLZ on the page is SWG's own office address
                 except Exception as e:
                     logger.warning(f"swg: detail fetch failed for {l['url']}: {e}")
@@ -284,6 +292,7 @@ async def scrape_wgs():
             async def _enrich(l):
                 try:
                     r = await client.get(l["url"])
+                    l["baujahr"] = parse_baujahr(BeautifulSoup(r.text, "html.parser").get_text(" ", strip=True))
                     addr_match = re.search(r'address\s*=\s*"([^"]+)"', r.text)
                     plz_match = re.search(r'\b(01\d{3})\b', addr_match.group(1)) if addr_match else None
                     l["plz"] = plz_match.group(1) if plz_match else ""
@@ -383,6 +392,7 @@ async def scrape_aufbau():
                             preis = parse_preis(value_el.get_text(strip=True))
                             break
                     l["preis"] = preis
+                    l["baujahr"] = parse_baujahr(s.get_text(" ", strip=True))
 
                     plz = ""
                     for row in s.select("div.immo-details-table-row"):
@@ -496,6 +506,7 @@ async def scrape_vonovia():
                         detail = json.loads(data_el["data-vonovia-data"])
                         warm_rent = detail.get("warmRent")
                         l["preis"] = int(warm_rent) if warm_rent is not None else None
+                        l["baujahr"] = parse_baujahr(f"Baujahr {detail.get('constructionYear')}")
                 except Exception as e:
                     logger.warning(f"vonovia: detail fetch failed for {l['url']}: {e}")
                 return l
@@ -571,6 +582,7 @@ async def scrape_wgf():
                     m = re.search(r'([\d.,]+)\s*€\s*Warmmiete', text)
                     l["preis"] = parse_preis(m.group(1)) if m else None
                     l["wbs"] = mentions_wbs(text)
+                    l["baujahr"] = parse_baujahr(text)
                 except Exception as e:
                     logger.warning(f"wgf: detail fetch failed for {l['url']}: {e}")
                 return l
@@ -643,6 +655,7 @@ async def scrape_gewo():
                     m = re.search(r'Gesamtmiete \(Warm\)\s*([\d.,]+)\s*€', text)
                     l["preis"] = parse_preis(m.group(1)) if m else None
                     l["wbs"] = mentions_wbs(text)
+                    l["baujahr"] = parse_baujahr(text)
                 except Exception as e:
                     logger.warning(f"gewo: detail fetch failed for {l['url']}: {e}")
                 return l
@@ -693,6 +706,7 @@ async def scrape_wbv():
                     plz_match = re.search(r'\b(01\d{3})\s+Coswig', text)
                     gebiet = re.search(r'Wohngebiet:\s*(.+?)\s+Objektzustand', text)
                     titel = h2.get_text(" ", strip=True).split("|")[0].strip()
+                    more = item.find_next("div", class_="immo_show")  # fold-out below each flat
 
                     listing = {
                         "titel": titel or "WBV Wohnung",
@@ -702,6 +716,7 @@ async def scrape_wbv():
                         "bezirk": f"{gebiet.group(1)}, Coswig" if gebiet else "Coswig",
                         "plz": plz_match.group(1) if plz_match else "",
                         "wbs": mentions_wbs(text),
+                        "baujahr": parse_baujahr(more.get_text(" ", strip=True)) if more else None,
                         "url": pdf["href"],
                         "bild": extract_img(item, domain),
                         "anbieter": "WBV Coswig",
@@ -785,6 +800,7 @@ async def scrape_wir():
                     plz_el = s.select_one("[property='schema:postalCode']")
                     l["plz"] = plz_el.get_text(strip=True) if plz_el else ""
                     l["wbs"] = mentions_wbs(s.get_text(" ", strip=True))
+                    l["baujahr"] = parse_baujahr(s.get_text(" ", strip=True))
                 except Exception as e:
                     logger.warning(f"wir: detail fetch failed for {l['url']}: {e}")
                 return l

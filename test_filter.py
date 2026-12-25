@@ -33,7 +33,7 @@ def db_get(table, params=None):
 
 
 # ── Canary listings ─────────────────────────────────────────────────────────
-# Each entry covers a specific filter dimension (budget / zimmer / WBS).
+# Each entry covers a specific filter dimension (budget / zimmer / WBS / Baujahr).
 
 CANARY = [
     {
@@ -81,6 +81,13 @@ CANARY = [
         "preis": 800, "zimmer": 2, "groesse": "60", "wbs": False,
         "anbieter": "Test", "url": "https://example.com/N1", "bild": None,
     },
+    # ── Plattenbau (nur ohne "Plattenbau ausblenden")
+    {
+        "_id": "P1", "_label": "2 Zi | 600€ | Baujahr 1978  ← Plattenbau",
+        "titel": "Wohnung Prohlis", "plz": "01239", "bezirk": "Prohlis, Dresden",
+        "preis": 600, "zimmer": 2, "groesse": "55", "wbs": False, "baujahr": 1978,
+        "anbieter": "Test", "url": "https://example.com/P1", "bild": None,
+    },
 ]
 
 
@@ -89,7 +96,8 @@ def user_summary(user):
     zimmer = user.get("zimmer", "egal")
     wbs_str = "WBS" if user.get("wbs") else "kein WBS"
     uid = user["user_id"]
-    return f"User {uid}  [Budget {budget}€ | {zimmer} | {wbs_str}]"
+    platte = "ohne Plattenbau" if user.get("ohne_plattenbau") else "mit Plattenbau"
+    return f"User {uid}  [Budget {budget}€ | {zimmer} | {wbs_str} | {platte}]"
 
 
 def main():

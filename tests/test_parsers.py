@@ -2,7 +2,7 @@ import pytest
 from bs4 import BeautifulSoup
 
 from main import _provider_from_url, format_budget, parse_budget
-from scraper import NOT_A_FLAT, extract_img, mentions_wbs, parse_preis, parse_zimmer, resolve_url
+from scraper import NOT_A_FLAT, extract_img, mentions_wbs, parse_baujahr, parse_preis, parse_zimmer, resolve_url
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -35,6 +35,14 @@ def test_format_budget(value, expected):
 ])
 def test_parse_zimmer(text, expected):
     assert parse_zimmer(text) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Baujahr: 1987 Verfügbar ab: 16.01.2027", 1987), ("Baujahr des Gebäudes 1972", 1972), ("Baujahr 2021", 2021),
+    ("Baujahr des Gebäudes k.A. letzte Modernisierung 2015", None), ("Baujahr None", None), ("", None), (None, None),
+])
+def test_parse_baujahr(text, expected):
+    assert parse_baujahr(text) == expected
 
 
 @pytest.mark.parametrize("href, expected", [

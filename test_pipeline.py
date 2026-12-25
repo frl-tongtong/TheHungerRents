@@ -63,6 +63,11 @@ FAKE_USERS = [
         "budget": 1500, "zimmer": "egal", "wbs": True, "active": True,
     },
     {
+        "_desc": "1.000€ | 2+ | ohne Plattenbau",
+        "user_id": "budget_1000_ohne_platte",
+        "budget": 1000, "zimmer": "2+", "wbs": False, "ohne_plattenbau": True, "active": True,
+    },
+    {
         "_desc": "500€ | 3+  ← unmöglich, erwarte 0 Treffer",
         "user_id": "impossible_500_3plus",
         "budget": 500, "zimmer": "3+", "wbs": False, "active": True,

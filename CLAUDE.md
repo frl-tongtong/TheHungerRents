@@ -53,6 +53,8 @@ Run `pytest` after any change, and also `test_pipeline.py` after a scraper chang
 
 Railway deploys pushes to `main` using the `Dockerfile` (`python:3.12-slim`, configured in `railway.json`). Every image rebuild can do a fresh `pip install`, so keep versions in `requirements.txt` pinned.
 
+GitHub Actions runs `pytest` on every PR and push to `main` (`.github/workflows/tests.yml`). Failing tests only stop a deploy if **Wait for CI** is enabled in the Railway service settings.
+
 ```bash
 docker build -t thehungerrents .
 docker run -e TELEGRAM_TOKEN=... -e SUPABASE_URL=... -e SUPABASE_KEY=... thehungerrents
@@ -91,12 +93,12 @@ Listings are marked as seen whether or not they match anyone. `scraper_job` ther
 
 ### Supabase Schema (REST API, no ORM)
 
-`schema.sql` creates both tables; run it once in the SQL editor of a new Supabase project. It was written from the code, not exported from production, so the live tables may differ. Keep it up to date when adding columns.
+`schema.sql` creates both tables; run it once in the SQL editor of a new Supabase project. It was written from the code, not exported from production, so the live tables may differ. Keep it up to date when adding columns, and run the matching `alter table` in production before deploying: saving preferences fails if a column is missing.
 
 **`user_preferences`:**
 ```python
 { "user_id": str, "budget": int,  # Warmmiete; 99999 = egal
-  "zimmer": "1+|2+|3+|egal", "wbs": bool, "active": bool, "modified_at": str }
+  "zimmer": "1+|2+|3+|egal", "wbs": bool, "ohne_plattenbau": bool, "active": bool, "modified_at": str }
 ```
 
 **`seen_listings`:** `url`, `titel`, `created_at`
@@ -105,7 +107,8 @@ Listings are marked as seen whether or not they match anyone. `scraper_job` ther
 ```python
 { "titel": str, "preis": int | None, "zimmer": int | None, "groesse": str,
   "bezirk": str, "plz": str, "wbs": bool, "url": str,
-  "bild": str | None, "anbieter": str }
+  "bild": str | None, "anbieter": str,
+  "baujahr": int | None }  # may be missing; WiD never has it
 ```
 
 Database helpers in `main.py`: `db_get()` (returns `None` on failure, `[]` if empty), `db_upsert()` and `db_update()` (return `False` on failure; tell the user when a save fails).
@@ -113,16 +116,17 @@ Database helpers in `main.py`: `db_get()` (returns `None` on failure, `[]` if em
 ### Conversation State Machine
 
 ```
-/start or /einstellungen → BUDGET (→ BUDGET_CUSTOM) → ZIMMER → WBS → save & END → send_current_matches
+/start or /einstellungen → BUDGET (→ BUDGET_CUSTOM) → ZIMMER → WBS → PLATTENBAU → save & END → send_current_matches
 ```
 
-Callback data looks like `budget:1000`, `zimmer:2+`, `wbs:yes`. `/pause` toggles notifications.
+Callback data looks like `budget:1000`, `zimmer:2+`, `wbs:yes`, `plattenbau:hide`. `/pause` toggles notifications.
 
 ### Filtering
 
 - Skips listings above budget or below the minimum number of rooms.
 - Skips WBS listings unless the user has a WBS.
-- Unknown price or room count passes the filter.
+- Skips Plattenbauten only if the user chose that in the setup (`ohne_plattenbau`). They are approximated as construction years 1960–1990 (`PLATTENBAU_YEARS` in `filters.py`).
+- Unknown price, room count or construction year passes the filter.
 - There is no location filter: every user gets Dresden and the nearby towns.
 
 ## Scraper Details

@@ -12,7 +12,7 @@ from telegram.ext import (
     ContextTypes, ConversationHandler
 )
 from scraper import run_scraper, SCRAPER_NAMES
-from filters import filter_listing
+from filters import PLATTENBAU_YEARS, filter_listing
 
 import sentry_sdk
 
@@ -51,10 +51,15 @@ HEADERS = {
 }
 
 # ─── Conversation States ────────────────────────────────────
-BUDGET, BUDGET_CUSTOM, ZIMMER, WBS = range(4)
+BUDGET, BUDGET_CUSTOM, ZIMMER, WBS, PLATTENBAU = range(5)
 
 # ─── Constants ──────────────────────────────────────────────
 ZIMMER_OPTIONS = ["1+", "2+", "3+", "egal"]
+PLATTENBAU_QUESTION = (
+    "🏢 Möchtest du auch Wohnungen im Plattenbau sehen?\n\n"
+    f"Ich erkenne sie am Baujahr ({PLATTENBAU_YEARS[0]}–{PLATTENBAU_YEARS[1]}). "
+    "Wohnungen ohne Baujahr zeige ich immer an."
+)
 
 
 # ─── Database Helpers ───────────────────────────────────────
@@ -168,6 +173,13 @@ def wbs_keyboard():
     ])
 
 
+def plattenbau_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Ja, alle anzeigen", callback_data="plattenbau:show")],
+        [InlineKeyboardButton("🚫 Nein, Plattenbau ausblenden", callback_data="plattenbau:hide")],
+    ])
+
+
 # ─── /start ─────────────────────────────────────────────────
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -266,35 +278,42 @@ async def wbs_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     wbs = query.data.split(":")[1] == "yes"
+    context.user_data["wbs"] = wbs
+    await query.edit_message_text(f"📋 WBS: {'ja' if wbs else 'nein'}")
+    await query.message.reply_text(PLATTENBAU_QUESTION, reply_markup=plattenbau_keyboard())
+    return PLATTENBAU
 
-    user_id = str(query.from_user.id)
-    budget = context.user_data.get("budget", 99999)
-    zimmer = context.user_data.get("zimmer", "egal")
 
-    saved = db_upsert("user_preferences", {
-        "user_id": user_id,
-        "budget": budget,
-        "zimmer": zimmer,
-        "wbs": wbs,
-        "active": True,
-    })
-    if not saved:
+# ─── Plattenbau Handler ─────────────────────────────────────
+
+async def plattenbau_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    prefs = {
+        "user_id": str(query.from_user.id),
+        "budget": context.user_data.get("budget", 99999),
+        "zimmer": context.user_data.get("zimmer", "egal"),
+        "wbs": context.user_data.get("wbs", False),
+        "ohne_plattenbau": query.data.split(":")[1] == "hide",
+    }
+
+    if not db_upsert("user_preferences", {**prefs, "active": True}):
         # Stay in this step, so tapping an answer again retries the save
         await query.message.reply_text(
             "⚠️ Deine Einstellungen konnten nicht gespeichert werden. "
             "Bitte warte kurz und tippe deine Antwort noch einmal an:\n\n"
-            "📋 Hast du einen Wohnberechtigungsschein (WBS)?",
-            reply_markup=wbs_keyboard()
+            f"{PLATTENBAU_QUESTION}",
+            reply_markup=plattenbau_keyboard()
         )
-        return WBS
-
-    wbs_info = "📋 WBS: ja\n" if wbs else "📋 WBS: nein\n"
+        return PLATTENBAU
 
     await query.edit_message_text(
         f"✅ *Einstellungen gespeichert!*\n\n"
-        f"💶 Budget: {format_budget(budget)}\n"
-        f"🚪 Zimmer: {zimmer}\n"
-        f"{wbs_info}\n"
+        f"💶 Budget: {format_budget(prefs['budget'])}\n"
+        f"🚪 Zimmer: {prefs['zimmer']}\n"
+        f"📋 WBS: {'ja' if prefs['wbs'] else 'nein'}\n"
+        f"🏢 Plattenbau: {'ausblenden' if prefs['ohne_plattenbau'] else 'anzeigen'}\n\n"
         "Ich melde mich sobald etwas passt! 🏹\n\n"
         "/einstellungen – Präferenzen ändern\n"
         "/pause – Benachrichtigungen pausieren",
@@ -303,7 +322,7 @@ async def wbs_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # As a job, so sending many messages doesn't block other updates
     context.job_queue.run_once(
         send_current_matches, when=0,
-        data={"user_id": user_id, "budget": budget, "zimmer": zimmer, "wbs": wbs},
+        data=prefs,
         job_kwargs={"misfire_grace_time": None},  # run late rather than not at all
     )
     return ConversationHandler.END
@@ -469,6 +488,8 @@ async def send_listing(bot, user_id, listing) -> bool:
     # ── Build WBS line for notification ──
     wbs_line = "📋 WBS erforderlich\n" if listing.get("wbs") else "📋 Kein WBS erforderlich\n"
 
+    baujahr_line = f"🏗️ Baujahr {listing['baujahr']}\n" if listing.get("baujahr") else ""
+
     # ── Send notification ──
     plz = listing.get("plz", "")
     location = f"{listing.get('bezirk', '?')} ({plz})" if plz else listing.get('bezirk', '?')
@@ -479,6 +500,7 @@ async def send_listing(bot, user_id, listing) -> bool:
         f"🚪 {listing.get('zimmer', '?')} Zimmer\n"
         f"💶 {listing['preis'] if listing.get('preis') is not None else '?'}€ warm\n"
         f"📐 {listing.get('groesse') or '?'} m²\n"
+        f"{baujahr_line}"
         f"{wbs_line}"
         f"🏢 {listing.get('anbieter', '?')}\n\n"
         f"🔗 <a href='{url}'>Zur Wohnung</a>"
@@ -677,6 +699,9 @@ def main():
             ],
             WBS: [
                 CallbackQueryHandler(wbs_callback, pattern="^wbs:")
+            ],
+            PLATTENBAU: [
+                CallbackQueryHandler(plattenbau_callback, pattern="^plattenbau:")
             ],
         },
         fallbacks=[CommandHandler("start", start)],
