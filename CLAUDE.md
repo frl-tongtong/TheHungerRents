@@ -127,7 +127,7 @@ Callback data looks like `budget:1000`, `zimmer:2+`, `wbs:yes`, `plattenbau:hide
 
 - Skips listings above budget or below the minimum number of rooms.
 - Skips WBS listings unless the user has a WBS.
-- Skips Plattenbauten only if the user chose that in the setup (`ohne_plattenbau`). They are approximated as construction years 1960–1990 (`PLATTENBAU_YEARS` in `filters.py`).
+- Skips Plattenbauten only if the user chose that in the setup (`ohne_plattenbau`). They are approximated as construction years 1970–1990 (`PLATTENBAU_YEARS` in `filters.py`); the 1960s are left out because conventional buildings were still common.
 - Unknown price, room count or construction year passes the filter.
 - There is no location filter: every user gets Dresden and the nearby towns.
 

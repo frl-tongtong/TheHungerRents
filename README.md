@@ -25,7 +25,7 @@ Send `/start` and answer four questions:
 1. **Budget**: maximum Warmmiete
 2. **Rooms**: minimum number of rooms
 3. **WBS**: whether you have a Wohnberechtigungsschein. Without one, flats that require it are skipped.
-4. **Plattenbau**: show or hide them. Landlords don't label them, so hiding skips all buildings from 1960–1990.
+4. **Plattenbau**: show or hide them. Landlords don't label them, so hiding skips all buildings from 1970–1990.
 
 The bot first sends up to 10 matching flats that are already online, then new ones as they appear. If a landlord doesn't give the rent, number of rooms or construction year, the flat is sent anyway.
 

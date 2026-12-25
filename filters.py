@@ -1,6 +1,7 @@
 # Buildings from these years are treated as Plattenbauten. Landlords don't
-# label them, so this also covers conventional buildings from that period.
-PLATTENBAU_YEARS = (1960, 1990)
+# label them, so this is an estimate: it starts in 1970 because buildings from
+# the 1960s are mixed, which lets some earlier Plattenbauten through.
+PLATTENBAU_YEARS = (1970, 1990)
 
 _ZIMMER_MAP = {"1+": 1, "2+": 2, "3+": 3, "egal": 0}
 

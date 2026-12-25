@@ -41,7 +41,7 @@ def test_wbs(required, has_wbs, expected):
 
 
 @pytest.mark.parametrize("baujahr, expected", [
-    (1910, True), (1959, True), (1960, False), (1978, False), (1990, False), (1991, True), (None, True),
+    (1910, True), (1963, True), (1969, True), (1970, False), (1978, False), (1990, False), (1991, True), (None, True),
 ])
 def test_plattenbau_is_hidden_only_when_chosen(baujahr, expected):
     assert passes({"baujahr": baujahr}, ohne_plattenbau=True) is expected

@@ -129,7 +129,7 @@ def test_start_saves_preferences(bot, db):
 def test_plattenbau_choice_is_saved(bot, db, answer, hidden, summary):
     bot.talk("/start", ("budget:1000",), ("zimmer:2+",), ("wbs:no",))
     assert db.users == {}  # nothing is saved before the last question
-    assert "1960–1990" in bot.texts()[-1]
+    assert "1970–1990" in bot.texts()[-1]
     bot.talk((answer,))
     assert db.users["1"]["ohne_plattenbau"] is hidden
     assert summary in bot.texts()[-1]
