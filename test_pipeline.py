@@ -18,70 +18,45 @@ import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from scraper import (
-    scrape_degewo, scrape_wbm, scrape_howoge,
-    scrape_gewobag, scrape_stadtundland, scrape_berlinhaus, scrape_grandcity,
-)
+from scraper import scrape_wid, scrape_swg, scrape_wgs
 from filters import filter_listing
 
 VERBOSE = "-v" in sys.argv or "-vv" in sys.argv
 VERY_VERBOSE = "-vv" in sys.argv
 
 SCRAPERS = [
-    ("Degewo",        scrape_degewo),
-    ("WBM",           scrape_wbm),
-    ("HOWOGE",        scrape_howoge),
-    ("Gewobag",       scrape_gewobag),
-    ("Stadt und Land",scrape_stadtundland),
-    ("Berlinhaus",    scrape_berlinhaus),
-    ("Grand City",    scrape_grandcity),
+    ("WiD", scrape_wid),
+    ("SWG", scrape_swg),
+    ("WGS", scrape_wgs),
 ]
 
 # ── Fake users covering every filter dimension ───────────────────────────────
 # Each has a descriptive user_id so failures are self-explaining.
 FAKE_USERS = [
     {
-        "_desc": "Ring | egal | egal | kein WBS  ← smoke test (should always match)",
-        "user_id": "smoke_ring_any",
-        "search_mode": "ring", "budget": 99999, "zimmer": "egal",
-        "wbs": None, "bezirke": "[]", "plz": "[]", "active": True,
+        "_desc": "egal | egal | kein WBS  ← smoke test (should always match)",
+        "user_id": "smoke_any",
+        "budget": 99999, "zimmer": "egal", "wbs": False, "active": True,
     },
     {
-        "_desc": "Ring | 1.500€ | 3+  ← deine eigenen Einstellungen",
-        "user_id": "ring_1500_3plus",
-        "search_mode": "ring", "budget": 1500, "zimmer": "3+",
-        "wbs": None, "bezirke": "[]", "plz": "[]", "active": True,
+        "_desc": "1.500€ | 3+  ← Beispiel-Einstellungen",
+        "user_id": "budget_1500_3plus",
+        "budget": 1500, "zimmer": "3+", "wbs": False, "active": True,
     },
     {
-        "_desc": "Ring | 1.000€ | 2+  ← mittleres Budget",
-        "user_id": "ring_1000_2plus",
-        "search_mode": "ring", "budget": 1000, "zimmer": "2+",
-        "wbs": None, "bezirke": "[]", "plz": "[]", "active": True,
+        "_desc": "1.000€ | 2+  ← mittleres Budget",
+        "user_id": "budget_1000_2plus",
+        "budget": 1000, "zimmer": "2+", "wbs": False, "active": True,
     },
     {
-        "_desc": "Ring | 1.500€ | egal | WBS 140  ← WBS-Nutzer",
-        "user_id": "ring_1500_wbs140",
-        "search_mode": "ring", "budget": 1500, "zimmer": "egal",
-        "wbs": 140, "bezirke": "[]", "plz": "[]", "active": True,
+        "_desc": "1.500€ | egal | WBS  ← WBS-Nutzer",
+        "user_id": "budget_1500_wbs",
+        "budget": 1500, "zimmer": "egal", "wbs": True, "active": True,
     },
     {
-        "_desc": "PLZ Friedrichshain | 1.500€ | egal  ← PLZ-Modus",
-        "user_id": "plz_friedrichshain",
-        "search_mode": "plz", "budget": 1500, "zimmer": "egal",
-        "wbs": None, "bezirke": "[]",
-        "plz": '["10243","10245","10247","10249"]', "active": True,
-    },
-    {
-        "_desc": "Bezirk Neukölln | 1.500€ | egal  ← Bezirk-Modus",
-        "user_id": "bezirk_neukoelln",
-        "search_mode": "bezirk", "budget": 1500, "zimmer": "egal",
-        "wbs": None, "bezirke": '["Neukölln"]', "plz": "[]", "active": True,
-    },
-    {
-        "_desc": "Ring | 500€ | 3+  ← unmöglich, erwarte 0 Treffer",
+        "_desc": "500€ | 3+  ← unmöglich, erwarte 0 Treffer",
         "user_id": "impossible_500_3plus",
-        "search_mode": "ring", "budget": 500, "zimmer": "3+",
-        "wbs": None, "bezirke": "[]", "plz": "[]", "active": True,
+        "budget": 500, "zimmer": "3+", "wbs": False, "active": True,
     },
 ]
 
@@ -89,10 +64,12 @@ FAKE_USERS = [
 def fmt_listing(listing):
     plz = listing.get("plz", "")
     loc = f"{listing.get('bezirk','?')} ({plz})" if plz else listing.get("bezirk", "?")
+    preis = listing.get("preis")
+    preis_str = f"{preis}€" if preis is not None else "?€"
     return (
-        f"{listing.get('anbieter','?'):12s}  "
+        f"{listing.get('anbieter','?'):6s}  "
         f"{listing.get('zimmer','?')} Zi  "
-        f"{listing.get('preis','?'):>5}€  "
+        f"{preis_str:>7}  "
         f"{listing.get('groesse','?'):>8}  "
         f"{loc}"
     )

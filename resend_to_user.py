@@ -19,12 +19,8 @@ TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_KEY = os.environ["SUPABASE_KEY"]
 
-from scraper import (
-    scrape_degewo, scrape_wbm, scrape_howoge, scrape_gewobag,
-    scrape_stadtundland, scrape_grandcity, SCRAPER_NAMES,
-)
+from scraper import scrape_wid, scrape_swg, scrape_wgs, SCRAPER_NAMES
 from filters import filter_listing
-from plz_berlin import PLZ_ORTSTEIL
 
 
 async def fetch_user():
@@ -40,21 +36,10 @@ async def fetch_user():
 
 
 async def send_listing(listing: dict):
-    listing_wbs = listing.get("wbs")
-    if listing_wbs:
-        wbs_min, wbs_max = listing_wbs
-        if wbs_min == wbs_max:
-            wbs_line = f"📋 WBS {wbs_min} erforderlich\n"
-        elif wbs_min == 100 and wbs_max == 220:
-            wbs_line = "📋 WBS erforderlich\n"
-        else:
-            wbs_line = f"📋 WBS {wbs_min}–{wbs_max} erforderlich\n"
-    else:
-        wbs_line = "📋 Kein WBS erforderlich\n"
+    wbs_line = "📋 WBS erforderlich\n" if listing.get("wbs") else "📋 Kein WBS erforderlich\n"
 
     plz = listing.get("plz", "")
-    ortsteil = PLZ_ORTSTEIL.get(plz) if plz else None
-    location = f"{ortsteil or listing.get('bezirk', '?')} ({plz})" if plz else listing.get("bezirk", "?")
+    location = f"{listing.get('bezirk', '?')} ({plz})" if plz else listing.get("bezirk", "?")
     url = listing.get("url", "")
     msg = (
         f"🏠 <b>Neue Wohnung gefunden!</b>\n\n"
@@ -97,8 +82,7 @@ async def main():
     logger.info(f"User settings: {user}")
 
     results = await asyncio.gather(
-        scrape_degewo(), scrape_wbm(), scrape_howoge(), scrape_gewobag(),
-        scrape_stadtundland(), scrape_berlinhaus(), scrape_grandcity(),
+        scrape_wid(), scrape_swg(), scrape_wgs(),
         return_exceptions=True,
     )
 

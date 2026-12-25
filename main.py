@@ -2,7 +2,6 @@ import asyncio
 import os
 import re
 import sys
-import json
 import logging
 from datetime import time, datetime, timezone, timedelta
 import httpx
@@ -13,7 +12,6 @@ from telegram.ext import (
     ContextTypes, ConversationHandler
 )
 from scraper import run_scraper
-from plz_berlin import INNERHALB_RING, BEZIRKE, PLZ_ORTSTEIL
 from filters import filter_listing
 
 import sentry_sdk
@@ -54,7 +52,7 @@ HEADERS = {
 }
 
 # ─── Conversation States ────────────────────────────────────
-SEARCH_MODE, BEZIRK, PLZ_INPUT, BUDGET, BUDGET_CUSTOM, ZIMMER, WBS, WBS_LEVEL = range(8)
+BUDGET, BUDGET_CUSTOM, ZIMMER, WBS = range(4)
 
 # ─── Constants ──────────────────────────────────────────────
 ZIMMER_OPTIONS = ["1+", "2+", "3+", "egal"]
@@ -138,23 +136,6 @@ def format_budget(value):
 
 # ─── Keyboards ──────────────────────────────────────────────
 
-def search_mode_keyboard():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔵 Innerhalb des S-Bahn-Rings", callback_data="mode:ring")],
-        [InlineKeyboardButton("📮 Nach Postleitzahlen", callback_data="mode:plz")],
-        [InlineKeyboardButton("🏙️ Nach Bezirken", callback_data="mode:bezirk")],
-    ])
-
-
-def bezirk_keyboard(selected):
-    keyboard = []
-    for b in BEZIRKE:
-        mark = "✅ " if b in selected else ""
-        keyboard.append([InlineKeyboardButton(f"{mark}{b}", callback_data=f"bezirk:{b}")])
-    keyboard.append([InlineKeyboardButton("✔️ Fertig", callback_data="bezirk:done")])
-    return InlineKeyboardMarkup(keyboard)
-
-
 def budget_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("bis 500€", callback_data="budget:500")],
@@ -179,104 +160,18 @@ def wbs_keyboard():
     ])
 
 
-def wbs_level_keyboard():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("WBS 100", callback_data="wbslevel:100")],
-        [InlineKeyboardButton("WBS 140", callback_data="wbslevel:140")],
-        [InlineKeyboardButton("WBS 160", callback_data="wbslevel:160")],
-        [InlineKeyboardButton("WBS 180", callback_data="wbslevel:180")],
-        [InlineKeyboardButton("WBS 220+", callback_data="wbslevel:220")],
-    ])
-
-
 # ─── /start ─────────────────────────────────────────────────
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     context.user_data.clear()
-    context.user_data["bezirke"] = []
 
     await update.message.reply_text(
         f"🏠 Willkommen bei *TheHungerRents*, {user.first_name}!\n\n"
-        "Ich durchsuche Berliner Hausverwaltungsseiten nach neuen Wohnungen "
+        "Ich durchsuche Dresdner Hausverwaltungsseiten nach neuen Wohnungen "
         "und schicke dir sofort eine Nachricht wenn etwas Passendes auftaucht.\n\n"
         "Lass uns kurz deine Suchpräferenzen einstellen!",
         parse_mode="Markdown"
-    )
-    await update.message.reply_text(
-        "🔧 Einstellungen aktualisieren – wie möchtest du suchen?",
-        reply_markup=search_mode_keyboard()
-    )
-    return SEARCH_MODE
-
-
-# ─── /einstellungen ─────────────────────────────────────────
-
-async def einstellungen(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data.clear()
-    context.user_data["bezirke"] = []
-
-    await update.message.reply_text(
-        "🔧 Einstellungen aktualisieren – wie möchtest du suchen?",
-        reply_markup=search_mode_keyboard()
-    )
-    return SEARCH_MODE
-
-
-# ─── Search Mode Handler ────────────────────────────────────
-
-async def search_mode_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    mode = query.data.split(":")[1]
-    context.user_data["search_mode"] = mode
-
-    if mode == "ring":
-        context.user_data["bezirke"] = []
-        context.user_data["plz"] = []
-        await query.edit_message_text("🔵 Innerhalb des S-Bahn-Rings ausgewählt!")
-        await query.message.reply_text(
-            "💶 Was ist dein maximales Budget (Warmmiete)?",
-            reply_markup=budget_keyboard()
-        )
-        return BUDGET
-
-    elif mode == "plz":
-        await query.edit_message_text(
-            "📮 Schreib deine Wunsch-Postleitzahlen, getrennt durch Komma oder Leerzeichen.\n\n"
-            "Beispiel: `10999, 10997, 12045`",
-            parse_mode="Markdown"
-        )
-        return PLZ_INPUT
-
-    elif mode == "bezirk":
-        await query.edit_message_text(
-            "🏙️ Welche Bezirke interessieren dich? (mehrere auswählen möglich)",
-            reply_markup=bezirk_keyboard([])
-        )
-        return BEZIRK
-
-
-# ─── PLZ Input Handler ──────────────────────────────────────
-
-async def plz_input_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = update.message.text
-    # Extract all 5-digit numbers
-    plz_list = re.findall(r'\d{5}', text)
-
-    if not plz_list:
-        await update.message.reply_text(
-            "🤔 Keine gültigen Postleitzahlen erkannt. "
-            "Bitte gib mindestens eine 5-stellige PLZ ein, z.B. `10999`",
-            parse_mode="Markdown"
-        )
-        return PLZ_INPUT
-
-    context.user_data["plz"] = plz_list
-    context.user_data["bezirke"] = []
-
-    await update.message.reply_text(
-        f"📮 PLZ gespeichert: {', '.join(plz_list)}"
     )
     await update.message.reply_text(
         "💶 Was ist dein maximales Budget (Warmmiete)?",
@@ -285,41 +180,17 @@ async def plz_input_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return BUDGET
 
 
-# ─── Bezirk Handlers ────────────────────────────────────────
+# ─── /einstellungen ─────────────────────────────────────────
 
-async def bezirk_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    choice = query.data.split(":", 1)[1]
+async def einstellungen(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.clear()
 
-    if choice == "done":
-        selected = context.user_data.get("bezirke", [])
-        if not selected:
-            await query.answer("Wähle mindestens einen Bezirk!", show_alert=True)
-            return BEZIRK
-
-        context.user_data["plz"] = []
-        await query.edit_message_text(
-            f"🏙️ Bezirke: {', '.join(selected)}"
-        )
-        await query.message.reply_text(
-            "💶 Was ist dein maximales Budget (Warmmiete)?",
-            reply_markup=budget_keyboard()
-        )
-        return BUDGET
-
-    # Toggle bezirk selection
-    selected = context.user_data.get("bezirke", [])
-    if choice in selected:
-        selected.remove(choice)
-    else:
-        selected.append(choice)
-    context.user_data["bezirke"] = selected
-
-    await query.edit_message_reply_markup(
-        reply_markup=bezirk_keyboard(selected)
+    await update.message.reply_text(
+        "🔧 Einstellungen aktualisieren.\n\n"
+        "💶 Was ist dein maximales Budget (Warmmiete)?",
+        reply_markup=budget_keyboard()
     )
-    return BEZIRK
+    return BUDGET
 
 
 # ─── Budget Handlers ────────────────────────────────────────
@@ -381,39 +252,29 @@ async def zimmer_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return WBS
 
 
-# ─── WBS Handlers ───────────────────────────────────────────
+# ─── WBS Handler ────────────────────────────────────────────
 
-async def _save_and_confirm(query, context, wbs):
+async def wbs_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    wbs = query.data.split(":")[1] == "yes"
+
     user_id = str(query.from_user.id)
-    search_mode = context.user_data.get("search_mode", "ring")
-    bezirke = context.user_data.get("bezirke", [])
-    plz = context.user_data.get("plz", [])
     budget = context.user_data.get("budget", 99999)
     zimmer = context.user_data.get("zimmer", "egal")
 
     db_upsert("user_preferences", {
         "user_id": user_id,
-        "search_mode": search_mode,
-        "bezirke": json.dumps(bezirke),
-        "plz": json.dumps(plz),
         "budget": budget,
         "zimmer": zimmer,
         "wbs": wbs,
         "active": True,
     })
 
-    if search_mode == "ring":
-        location_info = "🔵 Innerhalb des S-Bahn-Rings"
-    elif search_mode == "plz":
-        location_info = f"📮 PLZ: {', '.join(plz)}"
-    else:
-        location_info = f"🏙️ Bezirke: {', '.join(bezirke)}"
-
-    wbs_info = f"📋 WBS: {wbs}\n" if wbs else "📋 WBS: keiner\n"
+    wbs_info = "📋 WBS: ja\n" if wbs else "📋 WBS: nein\n"
 
     await query.edit_message_text(
         f"✅ *Einstellungen gespeichert!*\n\n"
-        f"📍 {location_info}\n"
         f"💶 Budget: {format_budget(budget)}\n"
         f"🚪 Zimmer: {zimmer}\n"
         f"{wbs_info}\n"
@@ -422,29 +283,6 @@ async def _save_and_confirm(query, context, wbs):
         "/pause – Benachrichtigungen pausieren",
         parse_mode="Markdown"
     )
-
-
-async def wbs_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    choice = query.data.split(":")[1]
-
-    if choice == "no":
-        await _save_and_confirm(query, context, wbs=None)
-        return ConversationHandler.END
-
-    await query.edit_message_text(
-        "📋 Welchen WBS hast du?",
-        reply_markup=wbs_level_keyboard()
-    )
-    return WBS_LEVEL
-
-
-async def wbs_level_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    level = int(query.data.split(":")[1])
-    await _save_and_confirm(query, context, wbs=level)
     return ConversationHandler.END
 
 
@@ -510,13 +348,9 @@ async def announce_new_version(context: ContextTypes.DEFAULT_TYPE):
 
 def _provider_from_url(url: str) -> str:
     url = url.lower()
-    if "wbm.de" in url: return "WBM"
-    if "degewo.de" in url: return "Degewo"
-    if "howoge.de" in url: return "HOWOGE"
-    if "gewobag.de" in url: return "Gewobag"
-    if "stadtundland.de" in url: return "Stadt und Land"
-    if "berlinhaus.com" in url: return "Berlinhaus"
-    if "grandcity" in url: return "Grand City"
+    if "wid-dresden.de" in url: return "WiD"
+    if "swg-dresden.de" in url: return "SWG"
+    if "wgs-dresden.de" in url: return "WGS"
     return "Sonstige"
 
 
@@ -555,7 +389,7 @@ async def daily_message(context: ContextTypes.DEFAULT_TYPE):
                     p = _provider_from_url(item.get("url", ""))
                     by_provider.setdefault(p, []).append(item.get("titel", "?"))
 
-                all_providers = ["Degewo", "WBM", "HOWOGE", "Gewobag", "Stadt und Land", "Berlinhaus", "Grand City"]
+                all_providers = ["WiD", "SWG", "WGS"]
                 lines = [f"*Neue Listings letzte 24h: {len(recent)}*"]
                 for p in all_providers:
                     titles = by_provider.get(p, [])
@@ -680,29 +514,18 @@ async def scraper_job(context: ContextTypes.DEFAULT_TYPE):
                 continue
 
             # ── Build WBS line for notification ──
-            listing_wbs = listing.get("wbs")
-            if listing_wbs:
-                wbs_min, wbs_max = listing_wbs
-                if wbs_min == wbs_max:
-                    wbs_line = f"📋 WBS {wbs_min} erforderlich\n"
-                elif wbs_min == 100 and wbs_max == 220:
-                    wbs_line = "📋 WBS erforderlich\n"
-                else:
-                    wbs_line = f"📋 WBS {wbs_min}–{wbs_max} erforderlich\n"
-            else:
-                wbs_line = "📋 Kein WBS erforderlich\n"
+            wbs_line = "📋 WBS erforderlich\n" if listing.get("wbs") else "📋 Kein WBS erforderlich\n"
 
             # ── Send notification ──
             plz = listing.get("plz", "")
-            ortsteil = PLZ_ORTSTEIL.get(plz) if plz else None
-            location = f"{ortsteil or listing.get('bezirk', '?')} ({plz})" if plz else listing.get('bezirk', '?')
+            location = f"{listing.get('bezirk', '?')} ({plz})" if plz else listing.get('bezirk', '?')
             url = listing.get('url', '')
             msg = (
                 f"🏠 <b>Neue Wohnung gefunden!</b>\n\n"
                 f"📍 {location}\n"
                 f"🚪 {listing.get('zimmer', '?')} Zimmer\n"
-                f"💶 {listing.get('preis', '?')}€ warm\n"
-                f"📐 {listing.get('groesse', '?')} m²\n"
+                f"💶 {listing['preis'] if listing.get('preis') is not None else '?'}€ warm\n"
+                f"📐 {listing.get('groesse') or '?'} m²\n"
                 f"{wbs_line}"
                 f"🏢 {listing.get('anbieter', '?')}\n\n"
                 f"🔗 <a href='{url}'>Zur Wohnung</a>"
@@ -737,15 +560,6 @@ def main():
             CommandHandler("einstellungen", einstellungen),
         ],
         states={
-            SEARCH_MODE: [
-                CallbackQueryHandler(search_mode_callback, pattern="^mode:")
-            ],
-            BEZIRK: [
-                CallbackQueryHandler(bezirk_callback, pattern="^bezirk:")
-            ],
-            PLZ_INPUT: [
-                MessageHandler(filters.TEXT & ~filters.COMMAND, plz_input_handler)
-            ],
             BUDGET: [
                 CallbackQueryHandler(budget_callback, pattern="^budget:")
             ],
@@ -757,9 +571,6 @@ def main():
             ],
             WBS: [
                 CallbackQueryHandler(wbs_callback, pattern="^wbs:")
-            ],
-            WBS_LEVEL: [
-                CallbackQueryHandler(wbs_level_callback, pattern="^wbslevel:")
             ],
         },
         fallbacks=[CommandHandler("start", start)],
