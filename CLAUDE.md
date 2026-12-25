@@ -55,6 +55,12 @@ Railway deploys pushes to `main` using the `Dockerfile` (`python:3.12-slim`, con
 
 GitHub Actions runs `pytest` on every PR and push to `main` (`.github/workflows/tests.yml`). Failing tests only stop a deploy if **Wait for CI** is enabled in the Railway service settings.
 
+The Railway connector is available in Claude: use it to check production logs, deployments and settings instead of asking the user to copy them. Project, service and environment are `TheHungerRents`, `TheHungerRents` and `production`.
+
+- Logs: `railql-query` with e.g. `logs{level=error}` or `logs{"db_upsert"}`. It covers the last hour unless `startDate` is set. Python warnings also show up as errors.
+- Railway stages setting changes: a switch can look on in the dashboard but not be live until the change is deployed. `get-staged-changes` lists what is pending.
+- Ask the user before changing anything in Railway (`accept-deploy`, `set-variables`, `redeploy`, `restart-service`), and don't read variable values with `list-variables` unless it's needed, because they contain secrets.
+
 ```bash
 docker build -t thehungerrents .
 docker run -e TELEGRAM_TOKEN=... -e SUPABASE_URL=... -e SUPABASE_KEY=... thehungerrents
