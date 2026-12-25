@@ -55,8 +55,6 @@ Railway deploys pushes to `main` using the `Dockerfile` (`python:3.12-slim`, con
 
 GitHub Actions runs `pytest` on every PR and push to `main` (`.github/workflows/tests.yml`). Failing tests only stop a deploy if **Wait for CI** is enabled in the Railway service settings.
 
-GitHub Actions runs `pytest` on every PR and push to `main` (`.github/workflows/tests.yml`). Failing tests only stop a deploy if **Wait for CI** is enabled in the Railway service settings.
-
 ```bash
 docker build -t thehungerrents .
 docker run -e TELEGRAM_TOKEN=... -e SUPABASE_URL=... -e SUPABASE_KEY=... thehungerrents
