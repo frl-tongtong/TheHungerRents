@@ -1,5 +1,6 @@
 import asyncio
 import httpx
+import json
 import logging
 import re
 from bs4 import BeautifulSoup
@@ -304,6 +305,204 @@ async def scrape_wgs():
     return listings
 
 
+# ─── WG Aufbau Dresden eG ─────────────────────────────────────
+# https://www.wgaufbau-dresden.de/objektsuche/wohnung/
+# Static HTML, server-rendered. Currently shows 0 listings live; selectors
+# below come from an April 2026 archived snapshot that had real entries.
+# The list page's own price badge (a.immo-liste-preis) is Kaltmiete, NOT
+# Warmmiete (confirmed by comparing a sample: 341,43€ listed vs 462,96€
+# actual Warmmiete on the detail page) — so, like SWG, this fetches each
+# listing's detail page for the real Warmmiete. No WBS signal found in any
+# sample (list or detail page), so "wbs" is always False here.
+
+async def scrape_aufbau():
+    listings = []
+    domain = "https://www.wgaufbau-dresden.de"
+    list_url = f"{domain}/objektsuche/wohnung/"
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": UA}) as client:
+            response = await client.get(list_url)
+            if response.status_code != 200:
+                logger.warning(f"aufbau: page returned HTTP {response.status_code}")
+                return listings
+
+            soup = BeautifulSoup(response.text, "html.parser")
+            items = soup.select("section.immo")
+            logger.info(f"aufbau: found {len(items)} raw items")
+
+            basics = []
+            for item in items:
+                try:
+                    link_el = item.select_one("div.immo-button a[href]")
+                    if not link_el:
+                        continue
+                    href = link_el["href"]
+                    if href.startswith("http"):
+                        detail_url = href
+                    elif href.startswith("/"):
+                        detail_url = domain + href
+                    else:
+                        detail_url = list_url + href
+
+                    h3 = item.select_one("div.immo-headline h3")
+                    lines = list(h3.stripped_strings) if h3 else []
+                    head_line = lines[0] if lines else ""
+                    titel = lines[1] if len(lines) > 1 else (head_line or "Aufbau Wohnung")
+
+                    zimmer = parse_zimmer(head_line)
+                    bezirk_part = head_line.split(" - ", 1)[1].strip() if " - " in head_line else ""
+                    bezirk = f"{bezirk_part}, Dresden" if bezirk_part else "Dresden"
+
+                    info_el = item.select_one("div.immo-info")
+                    info_text = info_el.get_text(" ", strip=True) if info_el else ""
+                    groesse_match = re.search(r'([\d,]+)\s*m²', info_text)
+                    groesse = groesse_match.group(1) if groesse_match else "?"
+
+                    basics.append({
+                        "titel": titel,
+                        "preis": None,
+                        "zimmer": zimmer,
+                        "groesse": groesse,
+                        "bezirk": bezirk,
+                        "url": detail_url,
+                        "bild": extract_img(item, domain),
+                        "anbieter": "Aufbau",
+                    })
+                except Exception as e:
+                    logger.warning(f"Error parsing aufbau card: {e}")
+
+            async def _enrich(l):
+                try:
+                    r = await client.get(l["url"])
+                    s = BeautifulSoup(r.text, "html.parser")
+
+                    preis = None
+                    for row in s.select("table.preis-info-tabelle tr"):
+                        label_el = row.select_one("td.preis-info-tabelle-left")
+                        value_el = row.select_one("td.preis-info-tabelle-right")
+                        if label_el and value_el and "Warmmiete" in label_el.get_text(strip=True):
+                            preis = parse_preis(value_el.get_text(strip=True))
+                            break
+                    l["preis"] = preis
+
+                    plz = ""
+                    for row in s.select("div.immo-details-table-row"):
+                        left = row.select_one(".cell-left")
+                        right = row.select_one(".cell-right")
+                        if left and right and left.get_text(strip=True) == "Adresse":
+                            m = re.search(r'\b(01\d{3})\b', right.get_text(strip=True))
+                            plz = m.group(1) if m else ""
+                            break
+                    l["plz"] = plz
+                    l["wbs"] = False  # not reliably detectable on this site, see module docstring above
+                except Exception as e:
+                    logger.warning(f"aufbau: detail fetch failed for {l['url']}: {e}")
+                    l["plz"] = ""
+                    l["wbs"] = False
+                return l
+
+            listings = list(await asyncio.gather(*[_enrich(l) for l in basics]))
+            for l in listings:
+                logger.info(f"aufbau parsed: {l['titel']} | {l['zimmer']} Zi | {l['groesse']} | {l['preis']}€ | {l['plz']} {l['bezirk']}")
+    except Exception as e:
+        logger.error(f"Error scraping aufbau: {e}")
+    return listings
+
+
+# ─── Vonovia ───────────────────────────────────────────────────
+# https://www.vonovia.de/zuhause-finden/immobilien?city=Dresden
+# By far the biggest landlord in Dresden (~41,000 apartments), but a
+# nationwide corporate site with a JS-rendered shell. The listings grid
+# itself is fed by a plain JSON API, found by reading their own shipped JS
+# bundle (app_js_vonovia_relaunch.js) rather than guessing:
+#   1. GET /api/real-estate/search-token (public) -> {"token", "ttl"}
+#   2. GET /api/real-estate/list?...&limit=15&offset=N
+#      with header X-VON-Search-Token: <token>
+# Two things confirmed by comparing to the detail page before trusting them:
+#   - the list API's "preis" field is Kaltmiete, NOT Warmmiete (630€ vs
+#     865€ in the sample checked) — so this fetches each detail page and
+#     reads the real "warmRent" out of its embedded data-vonovia-data JSON.
+#   - their own "subsidizedHousingPermit" (WBS) search param is a no-op for
+#     Dresden right now (same result count regardless of value), and no WBS
+#     field appears anywhere in the payload, so "wbs" is always False here.
+
+async def scrape_vonovia():
+    listings = []
+    domain = "https://www.vonovia.de"
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": UA}) as client:
+            token_resp = await client.get(f"{domain}/api/real-estate/search-token")
+            if token_resp.status_code != 200:
+                logger.warning(f"vonovia: token request returned HTTP {token_resp.status_code}")
+                return listings
+            token = token_resp.json().get("token", "")
+            if not token:
+                logger.warning("vonovia: no token in search-token response")
+                return listings
+
+            api_headers = {"X-VON-Search-Token": token, "Accept": "application/json"}
+            basics = []
+            offset = 0
+            limit = 15
+            total = None
+            while total is None or offset < total:
+                r = await client.get(
+                    f"{domain}/api/real-estate/list",
+                    headers=api_headers,
+                    params={
+                        "rentType": "miete", "immoType": "wohnung",
+                        "city": "Dresden", "limit": limit, "offset": offset,
+                    },
+                )
+                if r.status_code != 200:
+                    logger.warning(f"vonovia: list request returned HTTP {r.status_code} at offset {offset}")
+                    break
+                data = r.json()
+                total = data.get("paging", {}).get("info", {}).get("count", 0)
+                results = data.get("results", [])
+                if not results:
+                    break
+                for item in results:
+                    slug = item.get("slug", "")
+                    detail_url = f"{domain}/zuhause-finden/immobilien/{slug}" if slug else ""
+                    basics.append({
+                        "titel": (item.get("titel") or "Vonovia Wohnung").strip(),
+                        "preis": None,
+                        "zimmer": item.get("anzahl_zimmer"),
+                        "groesse": str(item.get("groesse", "?")),
+                        "bezirk": item.get("ort") or "Dresden",
+                        "plz": item.get("plz", ""),
+                        "wbs": False,  # subsidizedHousingPermit filter is a no-op for Dresden, see module docstring above
+                        "url": detail_url,
+                        "bild": item.get("preview_img_url"),
+                        "anbieter": "Vonovia",
+                    })
+                offset += limit
+            logger.info(f"vonovia: found {len(basics)} raw items")
+
+            async def _enrich(l):
+                if not l["url"]:
+                    return l
+                try:
+                    r = await client.get(l["url"])
+                    s = BeautifulSoup(r.text, "html.parser")
+                    data_el = s.select_one("div.estate-detail-page[data-vonovia-data]")
+                    if data_el:
+                        detail = json.loads(data_el["data-vonovia-data"])
+                        warm_rent = detail.get("warmRent")
+                        l["preis"] = int(warm_rent) if warm_rent is not None else None
+                except Exception as e:
+                    logger.warning(f"vonovia: detail fetch failed for {l['url']}: {e}")
+                return l
+
+            listings = list(await asyncio.gather(*[_enrich(l) for l in basics]))
+            for l in listings:
+                logger.info(f"vonovia parsed: {l['titel'][:50]} | {l['zimmer']} Zi | {l['groesse']} | {l['preis']}€ | {l['plz']} {l['bezirk']}")
+    except Exception as e:
+        logger.error(f"Error scraping vonovia: {e}")
+    return listings
+
+
 # ─── Wohnungsgenossenschaft Johannstadt (wgj.de) ──────────────
 # NOT IMPLEMENTED. wgj.de/wohnungen.html currently shows 0 listings, and the
 # only real sample found (an August 2024 archive snapshot) only exposed
@@ -315,7 +514,7 @@ async def scrape_wgs():
 # requests) to find how the exposé is actually loaded.
 
 
-SCRAPER_NAMES = ["WiD", "SWG", "WGS"]
+SCRAPER_NAMES = ["WiD", "SWG", "WGS", "Aufbau", "Vonovia"]
 
 
 async def run_scraper(supabase_url, supabase_key):
@@ -330,6 +529,8 @@ async def run_scraper(supabase_url, supabase_key):
         scrape_wid(),
         scrape_swg(),
         scrape_wgs(),
+        scrape_aufbau(),
+        scrape_vonovia(),
         return_exceptions=True,
     )
 

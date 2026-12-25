@@ -351,6 +351,8 @@ def _provider_from_url(url: str) -> str:
     if "wid-dresden.de" in url: return "WiD"
     if "swg-dresden.de" in url: return "SWG"
     if "wgs-dresden.de" in url: return "WGS"
+    if "wgaufbau-dresden.de" in url: return "Aufbau"
+    if "vonovia.de" in url: return "Vonovia"
     return "Sonstige"
 
 
@@ -389,7 +391,7 @@ async def daily_message(context: ContextTypes.DEFAULT_TYPE):
                     p = _provider_from_url(item.get("url", ""))
                     by_provider.setdefault(p, []).append(item.get("titel", "?"))
 
-                all_providers = ["WiD", "SWG", "WGS"]
+                all_providers = ["WiD", "SWG", "WGS", "Aufbau", "Vonovia"]
                 lines = [f"*Neue Listings letzte 24h: {len(recent)}*"]
                 for p in all_providers:
                     titles = by_provider.get(p, [])

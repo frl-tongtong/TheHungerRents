@@ -18,7 +18,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from scraper import scrape_wid, scrape_swg, scrape_wgs
+from scraper import scrape_wid, scrape_swg, scrape_wgs, scrape_aufbau, scrape_vonovia
 from filters import filter_listing
 
 VERBOSE = "-v" in sys.argv or "-vv" in sys.argv
@@ -28,6 +28,8 @@ SCRAPERS = [
     ("WiD", scrape_wid),
     ("SWG", scrape_swg),
     ("WGS", scrape_wgs),
+    ("Aufbau", scrape_aufbau),
+    ("Vonovia", scrape_vonovia),
 ]
 
 # ── Fake users covering every filter dimension ───────────────────────────────
