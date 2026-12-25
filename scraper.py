@@ -518,6 +518,8 @@ SCRAPER_NAMES = ["WiD", "SWG", "WGS", "Aufbau", "Vonovia"]
 
 
 async def run_scraper(supabase_url, supabase_key):
+    """Scrape all landlords. Returns (new_listings, scraper_stats, current_listings),
+    where current_listings is everything online right now, seen before or not."""
     headers = {
         "apikey": supabase_key,
         "Authorization": f"Bearer {supabase_key}",
@@ -588,4 +590,4 @@ async def run_scraper(supabase_url, supabase_key):
         key = stat["name"].lower().replace(" ", "")
         stat["new_count"] = new_by_anbieter.get(key, 0)
 
-    return new_listings, scraper_stats
+    return new_listings, scraper_stats, listings_with_url

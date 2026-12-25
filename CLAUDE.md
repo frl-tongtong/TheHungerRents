@@ -4,26 +4,43 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-TheHungerRents is a Telegram bot that scrapes four Berlin municipal housing company websites (Degewo, WBM, HOWOGE, Gewobag) every 2 minutes and notifies users when new listings matching their criteria appear.
+TheHungerRents is a Telegram bot that scrapes five Dresden landlords (WiD, SWG, WGS, WG Aufbau, Vonovia) every 2 minutes and sends a message when a new listing matches the user's criteria. It started as a multi-user Berlin bot and now runs for a single user in Dresden; the code still loops over all active users. User-facing bot text is German.
 
 ## Environment Variables
 
-Required to run locally:
+Required:
 - `TELEGRAM_TOKEN` — Telegram bot token from @BotFather
 - `SUPABASE_URL` — Supabase project URL
 - `SUPABASE_KEY` — Supabase service role key
+
+Optional:
+- `SENTRY_DSN` — enables Sentry error tracking
+- `WEBHOOK_URL` — public base URL; if set, the bot runs as a webhook on `PORT` (default 8080), otherwise it uses polling
 
 ## Running Locally
 
 ```bash
 pip install -r requirements.txt
-playwright install chromium
 TELEGRAM_TOKEN=... SUPABASE_URL=... SUPABASE_KEY=... python main.py
 ```
 
+Use a separate test bot token and Supabase project. With the production token, local polling removes the deployed bot's webhook; with the production database, a local run marks listings as seen.
+
+## Tests
+
+These are scripts, not a pytest suite:
+
+```bash
+python test_pipeline.py -v   # real scraping + fake users; no DB, no messages, no env vars needed
+SUPABASE_URL=... SUPABASE_KEY=... python test_filter.py -v   # real user preferences against canary listings; sends nothing
+```
+
+Run `test_pipeline.py` after any scraper or filter change. WGS and Aufbau may legitimately return 0 listings.
+
 ## Deployment
 
-Deployed on Railway using the Dockerfile builder (`railway.json` + `nixpacks.toml`). Docker build:
+Railway deploys pushes to `main` using the `Dockerfile` (`python:3.12-slim`, configured in `railway.json`). Every image rebuild can do a fresh `pip install`, so keep versions in `requirements.txt` pinned.
+
 ```bash
 docker build -t thehungerrents .
 docker run -e TELEGRAM_TOKEN=... -e SUPABASE_URL=... -e SUPABASE_KEY=... thehungerrents
@@ -33,54 +50,81 @@ docker run -e TELEGRAM_TOKEN=... -e SUPABASE_URL=... -e SUPABASE_KEY=... thehung
 
 ### File Roles
 
-- **`main.py`** — Telegram bot entry point. Manages the `ConversationHandler` state machine for user onboarding/settings, stores user preferences to Supabase, and schedules `scraper_job` every 120 seconds via `job_queue`.
-- **`scraper.py`** — Four async scraper functions (one per provider) that fetch listings, deduplicate against Supabase's `seen_listings` table, filter by user criteria, and return new matches.
-- **`plz_berlin.py`** — Static data: maps Berlin postal codes to districts and S-Bahn ring zones; provides validation and filtering utilities used by both `main.py` and `scraper.py`.
+- **`main.py`** — Entry point: onboarding conversation, Supabase helpers, scheduled jobs, notifications and admin alerts.
+- **`scraper.py`** — One async function per landlord, plus `run_scraper()`, which runs them in parallel and returns `(new_listings, scraper_stats, current_listings)`. It does not filter by user.
+- **`filters.py`** — `filter_listing(listing, user)` returns `(passes, reason)`. Shared by the bot, the resend script and the tests.
+- **`resend_to_user.py`** — One-off script that sends all currently matching listings to the hardcoded `TARGET_USER_ID`, ignoring `seen_listings`. It sends real messages; check the ID first.
 
 ### Data Flow
 
 ```
-User sets preferences → stored in Supabase (user table)
-job_queue (every 120s) → scraper.py fetches all 4 providers in parallel
-                        → deduplicates against seen_listings
-                        → filters by each user's preferences
-                        → sends Telegram notifications to matching users
+scraper_job (every 120s) → run_scraper(): scrape all landlords in parallel
+                         → drop URLs already in seen_listings
+                         → fetch active users (on failure: abort, retry next run)
+                         → mark all new listings as seen
+                         → filter_listing() per user → Telegram notification
 ```
+
+Listings are marked as seen whether or not they match anyone. `scraper_job` therefore never sends listings that were already online when a user registers or changes their criteria.
+
+`send_current_matches` covers that case: finishing `/start` or `/einstellungen` sends up to `MAX_CURRENT_MATCHES` (10) matching listings from the last scraper run, cheapest first. Going through setup again sends the next ones. `sent_listings` prevents repeats, but both it and `current_listings` are in memory only and reset on restart.
+
+### Scheduled Jobs
+
+- `scraper_job` — every 120 seconds
+- `daily_message` — 08:00 UTC, sends scraper health and the last 24h of listings to `ADMIN_USER_ID`
+- `announce_new_version` — on startup, tells all users the bot restarted, at most once per day (stored as an `announce:<date>` row in `seen_listings`)
+
+`scraper_job` also alerts `ADMIN_USER_ID` when a scraper raises an error, returns 0 listings 3 runs in a row, or recovers. Scrapers catch most of their own exceptions and return an empty list, so failures usually show up as 0 listings.
 
 ### Supabase Schema (REST API, no ORM)
 
-**Users table:**
+**`user_preferences`:**
 ```python
-{ "user_id": str, "search_mode": "ring|plz|bezirk",
-  "bezirke": JSON list, "plz": JSON list,
-  "budget": int, "zimmer": "1+|2+|3+|egal", "active": bool }
+{ "user_id": str, "budget": int,  # Warmmiete; 99999 = egal
+  "zimmer": "1+|2+|3+|egal", "wbs": bool, "active": bool, "modified_at": str }
 ```
+
+**`seen_listings`:** `url`, `titel`, `created_at`
 
 **Listing (scraped, in-memory):**
 ```python
-{ "titel": str, "preis": int, "zimmer": int, "groesse": str,
-  "bezirk": str, "plz": str, "wbs": bool, "url": str, "anbieter": str }
+{ "titel": str, "preis": int | None, "zimmer": int | None, "groesse": str,
+  "bezirk": str, "plz": str, "wbs": bool, "url": str,
+  "bild": str | None, "anbieter": str }
 ```
 
-Database helpers in `main.py`: `db_get()`, `db_upsert()`, `db_update()` — all direct Supabase REST via `httpx`.
-
-### Scraper Details
-
-- **Degewo, WBM, Gewobag** — `httpx` + BeautifulSoup; Gewobag paginates up to 5 pages.
-- **HOWOGE** — Requires Playwright (headless Chromium) to handle JS-rendered content; dismisses cookie banners and clicks filter buttons before scraping.
+Database helpers in `main.py`: `db_get()` (returns `None` on failure, `[]` if empty), `db_upsert()`, `db_update()`.
 
 ### Conversation State Machine
 
-`/start` or `/einstellungen` triggers:
 ```
-SEARCH_MODE → ring → BUDGET → ZIMMER → save & END
-           → plz  → PLZ_INPUT → BUDGET → ZIMMER → save & END
-           → bezirk → BEZIRK (toggle districts) → BUDGET → ZIMMER → save & END
+/start or /einstellungen → BUDGET (→ BUDGET_CUSTOM) → ZIMMER → WBS → save & END → send_current_matches
 ```
-Budget can be a preset inline button or `BUDGET_CUSTOM` (user types amount). UI uses inline keyboards with callback data like `mode:ring`, `bezirk:Mitte`, `budget:1000`, `zimmer:2+`.
 
-### Search Modes
+Callback data looks like `budget:1000`, `zimmer:2+`, `wbs:yes`. `/pause` toggles notifications.
 
-1. **S-Bahn Ring** — 62 hardcoded postal codes inside the ring (`plz_berlin.py`)
-2. **Custom PLZ** — Comma/space-separated 5-digit codes provided by user
-3. **Districts (Bezirke)** — 12 Berlin districts; `plz_berlin.py` maps each to its PLZs
+### Filtering
+
+- Skips listings above budget or below the minimum number of rooms.
+- Skips WBS listings unless the user has a WBS.
+- Unknown price or room count passes the filter.
+- There is no location filter.
+
+## Scraper Details
+
+All scrapers use `httpx`, with BeautifulSoup for HTML; no headless browser is needed. `preis` must be the **Warmmiete**. Several sites show the Kaltmiete in their list view, so check against a detail page.
+
+- **WiD** — Static HTML. No price on the list page, so `preis` is always `None`.
+- **SWG** — Static HTML. District, PLZ and WBS come from each detail page.
+- **WGS** — Static HTML. Selectors come from an archived 2024 page and still need checking against a live listing. `wbs` is always `False`: "WBS 70" on this site is a building type, not the permit.
+- **WG Aufbau** — Static HTML. Selectors come from an archived April 2026 page and still need checking against a live listing. Warmmiete comes from the detail page; `wbs` is always `False`.
+- **Vonovia** — JSON API with a token from `/api/real-estate/search-token`, paginated by 15. Warmmiete comes from the detail page; `wbs` is always `False`.
+- **WGJ (wgj.de)** — Deliberately not implemented; see the comment in `scraper.py`.
+
+### Adding a Landlord
+
+1. Add the `scrape_*` function in `scraper.py`, then add it to `SCRAPER_NAMES` and the `gather()` call in `run_scraper()`, in the same order.
+2. Set `anbieter` to the same name as in `SCRAPER_NAMES`; new-listing counts are matched on it.
+3. In `main.py`, update `_provider_from_url()` and `all_providers` in `daily_message()`.
+4. Add it to `resend_to_user.py` and `test_pipeline.py`.

@@ -282,6 +282,12 @@ async def wbs_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/pause – Benachrichtigungen pausieren",
         parse_mode="Markdown"
     )
+    # As a job, so sending many messages doesn't block other updates
+    context.job_queue.run_once(
+        send_current_matches, when=0,
+        data={"user_id": user_id, "budget": budget, "zimmer": zimmer, "wbs": wbs},
+        job_kwargs={"misfire_grace_time": None},  # run late rather than not at all
+    )
     return ConversationHandler.END
 
 
@@ -423,19 +429,128 @@ last_scraper_stats: list[dict] = []
 ZERO_ALERT_THRESHOLD = 3  # alert after this many consecutive zero-result runs
 
 
+# ─── Listing Notifications ──────────────────────────────────
+MAX_CURRENT_MATCHES = 10  # cap on already-online listings sent after setup
+
+current_listings: list[dict] = []  # everything online as of the last scraper run
+sent_listings: set[tuple[str, str]] = set()  # (user_id, url), since the last restart
+
+
+async def send_listing(bot, user_id, listing) -> bool:
+    """Send one listing. Skips it (returns False) if this user already got it."""
+    key = (str(user_id), listing.get("url", ""))
+    if key in sent_listings:
+        return False
+    sent_listings.add(key)
+
+    # ── Build WBS line for notification ──
+    wbs_line = "📋 WBS erforderlich\n" if listing.get("wbs") else "📋 Kein WBS erforderlich\n"
+
+    # ── Send notification ──
+    plz = listing.get("plz", "")
+    location = f"{listing.get('bezirk', '?')} ({plz})" if plz else listing.get('bezirk', '?')
+    url = listing.get('url', '')
+    msg = (
+        f"🏠 <b>Neue Wohnung gefunden!</b>\n\n"
+        f"📍 {location}\n"
+        f"🚪 {listing.get('zimmer', '?')} Zimmer\n"
+        f"💶 {listing['preis'] if listing.get('preis') is not None else '?'}€ warm\n"
+        f"📐 {listing.get('groesse') or '?'} m²\n"
+        f"{wbs_line}"
+        f"🏢 {listing.get('anbieter', '?')}\n\n"
+        f"🔗 <a href='{url}'>Zur Wohnung</a>"
+    )
+    bild = listing.get("bild")
+    try:
+        if bild:
+            await bot.send_photo(
+                chat_id=user_id, photo=bild, caption=msg,
+                parse_mode="HTML"
+            )
+        else:
+            raise ValueError("no image")
+    except Exception:
+        try:
+            await bot.send_message(
+                chat_id=user_id, text=msg,
+                parse_mode="HTML", disable_web_page_preview=False
+            )
+        except Exception as e:
+            logger.error(f"Could not send to {user_id}: {e}")
+            sent_listings.discard(key)
+            return False
+    return True
+
+
+async def send_current_matches(context: ContextTypes.DEFAULT_TYPE):
+    """After setup: send matching listings that are already online. scraper_job
+    never would, because they are already marked as seen."""
+    user = context.job.data
+    user_id = user["user_id"]
+
+    if not current_listings:
+        # Only right after a restart; scraper_job covers new listings from here on
+        logger.info("send_current_matches: no scraper run yet, retrying in 30s")
+        if user.get("retries", 0) < 10:
+            context.job_queue.run_once(
+                send_current_matches, when=30,
+                data={**user, "retries": user.get("retries", 0) + 1},
+                job_kwargs={"misfire_grace_time": None},
+            )
+        return
+
+    matches = [
+        l for l in current_listings
+        if filter_listing(l, user)[0] and (user_id, l["url"]) not in sent_listings
+    ]
+    # Cheapest first, unknown prices last
+    matches.sort(key=lambda l: (not l.get("preis"), l.get("preis") or 0))
+    batch = matches[:MAX_CURRENT_MATCHES]
+    remaining = len(matches) - len(batch)
+    logger.info(f"send_current_matches: {len(matches)} matches, sending {len(batch)}")
+    if not batch:
+        return
+
+    try:
+        await context.bot.send_message(
+            chat_id=user_id,
+            text="🔎 Diese passenden Wohnungen sind gerade schon online:",
+        )
+    except Exception as e:
+        logger.error(f"Could not send to {user_id}: {e}")
+        return
+
+    for listing in batch:
+        await send_listing(context.bot, user_id, listing)
+        await asyncio.sleep(1)  # Telegram allows about 1 message/s per chat
+
+    if remaining:
+        try:
+            await context.bot.send_message(
+                chat_id=user_id,
+                text=(
+                    f"➕ Es gibt noch {remaining} weitere passende Wohnungen. "
+                    "Geh noch einmal durch /einstellungen, um die nächsten zu sehen."
+                ),
+            )
+        except Exception as e:
+            logger.error(f"Could not send to {user_id}: {e}")
+
+
 # ─── Scraper Job ────────────────────────────────────────────
 
 async def scraper_job(context: ContextTypes.DEFAULT_TYPE):
-    global last_scraper_stats
+    global last_scraper_stats, current_listings
     logger.info("Running scraper...")
     try:
-        new_listings, scraper_stats = await asyncio.wait_for(
+        new_listings, scraper_stats, online = await asyncio.wait_for(
             run_scraper(SUPABASE_URL, SUPABASE_KEY), timeout=200
         )
     except asyncio.TimeoutError:
         logger.error("scraper_job timed out after 200s")
         return
     last_scraper_stats = scraper_stats
+    current_listings = online
 
     for stat in scraper_stats:
         name = stat["name"]
@@ -514,40 +629,7 @@ async def scraper_job(context: ContextTypes.DEFAULT_TYPE):
             if not passes:
                 continue
 
-            # ── Build WBS line for notification ──
-            wbs_line = "📋 WBS erforderlich\n" if listing.get("wbs") else "📋 Kein WBS erforderlich\n"
-
-            # ── Send notification ──
-            plz = listing.get("plz", "")
-            location = f"{listing.get('bezirk', '?')} ({plz})" if plz else listing.get('bezirk', '?')
-            url = listing.get('url', '')
-            msg = (
-                f"🏠 <b>Neue Wohnung gefunden!</b>\n\n"
-                f"📍 {location}\n"
-                f"🚪 {listing.get('zimmer', '?')} Zimmer\n"
-                f"💶 {listing['preis'] if listing.get('preis') is not None else '?'}€ warm\n"
-                f"📐 {listing.get('groesse') or '?'} m²\n"
-                f"{wbs_line}"
-                f"🏢 {listing.get('anbieter', '?')}\n\n"
-                f"🔗 <a href='{url}'>Zur Wohnung</a>"
-            )
-            bild = listing.get("bild")
-            try:
-                if bild:
-                    await context.bot.send_photo(
-                        chat_id=user_id, photo=bild, caption=msg,
-                        parse_mode="HTML"
-                    )
-                else:
-                    raise ValueError("no image")
-            except Exception:
-                try:
-                    await context.bot.send_message(
-                        chat_id=user_id, text=msg,
-                        parse_mode="HTML", disable_web_page_preview=False
-                    )
-                except Exception as e:
-                    logger.error(f"Could not send to {user_id}: {e}")
+            await send_listing(context.bot, user_id, listing)
 
 
 # ─── Main ───────────────────────────────────────────────────
