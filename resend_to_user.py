@@ -19,7 +19,10 @@ TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_KEY = os.environ["SUPABASE_KEY"]
 
-from scraper import scrape_wid, scrape_swg, scrape_wgs, scrape_aufbau, scrape_vonovia, SCRAPER_NAMES
+from scraper import (
+    scrape_wid, scrape_swg, scrape_wgs, scrape_aufbau, scrape_vonovia,
+    scrape_wgf, scrape_gewo, scrape_wbv, scrape_wir, SCRAPER_NAMES,
+)
 from filters import filter_listing
 
 
@@ -83,6 +86,7 @@ async def main():
 
     results = await asyncio.gather(
         scrape_wid(), scrape_swg(), scrape_wgs(), scrape_aufbau(), scrape_vonovia(),
+        scrape_wgf(), scrape_gewo(), scrape_wbv(), scrape_wir(),
         return_exceptions=True,
     )
 

@@ -426,6 +426,12 @@ async def scrape_aufbau():
 #     Dresden right now (same result count regardless of value), and no WBS
 #     field appears anywhere in the payload, so "wbs" is always False here.
 
+# Searches a radius instead of city=Dresden, so nearby towns are included.
+# The API ignores "perimeter" unless coordinates are sent too.
+
+VONOVIA_AREA = {"latitude": 51.0504, "longitude": 13.7373, "perimeter": 25, "geoLocation": 1}
+
+
 async def scrape_vonovia():
     listings = []
     domain = "https://www.vonovia.de"
@@ -451,7 +457,7 @@ async def scrape_vonovia():
                     headers=api_headers,
                     params={
                         "rentType": "miete", "immoType": "wohnung",
-                        "city": "Dresden", "limit": limit, "offset": offset,
+                        **VONOVIA_AREA, "limit": limit, "offset": offset,
                     },
                 )
                 if r.status_code != 200:
@@ -503,6 +509,295 @@ async def scrape_vonovia():
     return listings
 
 
+# ─── Umland: shared helper ─────────────────────────────────────
+
+def mentions_wbs(text):
+    return "wohnberechtigungsschein" in text.lower()
+
+
+# ─── WGF Wohnungsgesellschaft Freital ─────────────────────────
+# https://www.wgf-freital.de/wohnung-finden/suche/
+# Static HTML (WordPress). The list shows Kaltmiete only; Warmmiete comes
+# from each detail page. Detail URLs are just the ad title as a slug
+# ("perfekte-single-wohnung"), which could be reused for a different flat,
+# so the address is appended as a #fragment to keep seen_listings correct.
+
+async def scrape_wgf():
+    listings = []
+    domain = "https://www.wgf-freital.de"
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": UA}) as client:
+            response = await client.get(f"{domain}/wohnung-finden/suche/")
+            if response.status_code != 200:
+                logger.warning(f"wgf: page returned HTTP {response.status_code}")
+                return listings
+
+            soup = BeautifulSoup(response.text, "html.parser")
+            basics = []
+            for item in soup.select("article.twentyone-article"):
+                try:
+                    link_el = item.select_one("a.twentyone-article-link[href*='/wohnungen/']")
+                    if not link_el or "gaestewohnung" in link_el["href"]:
+                        continue
+                    rows = {
+                        tr.th.get_text(strip=True).rstrip(":"): tr.td.get_text(strip=True)
+                        for tr in item.select("table tr") if tr.th and tr.td
+                    }
+                    adresse = rows.get("Adresse", "")
+                    stadtteil = rows.get("Stadtteil", "")
+                    plz_match = re.search(r'\b(\d{5})\b', adresse)
+                    chips = [c.get_text(strip=True) for c in item.select(".twentyone-chip")]
+                    title_el = item.select_one("h3")
+
+                    basics.append({
+                        "titel": title_el.get_text(strip=True) if title_el else "WGF Wohnung",
+                        "preis": None,
+                        "zimmer": next((parse_zimmer(c) for c in chips if "Raum" in c or "Räume" in c), None),
+                        "groesse": next((c.replace("m²", "").strip() for c in chips if "m²" in c), "?"),
+                        "bezirk": f"{stadtteil}, Freital" if stadtteil else "Freital",
+                        "plz": plz_match.group(1) if plz_match else "",
+                        "wbs": False,
+                        "url": f"{resolve_url(link_el['href'], domain)}#{re.sub(r'[^a-z0-9]+', '-', adresse.lower()).strip('-')}",
+                        "bild": extract_img(item, domain),
+                        "anbieter": "WGF Freital",
+                    })
+                except Exception as e:
+                    logger.warning(f"Error parsing wgf card: {e}")
+            logger.info(f"wgf: found {len(basics)} raw items")
+
+            async def _enrich(l):
+                try:
+                    r = await client.get(l["url"])
+                    text = BeautifulSoup(r.text, "html.parser").get_text(" ", strip=True)
+                    m = re.search(r'([\d.,]+)\s*€\s*Warmmiete', text)
+                    l["preis"] = parse_preis(m.group(1)) if m else None
+                    l["wbs"] = mentions_wbs(text)
+                except Exception as e:
+                    logger.warning(f"wgf: detail fetch failed for {l['url']}: {e}")
+                return l
+
+            listings = list(await asyncio.gather(*[_enrich(l) for l in basics]))
+            for l in listings:
+                logger.info(f"wgf parsed: {l['titel']} | {l['zimmer']} Zi | {l['groesse']} | {l['preis']}€ | {l['plz']} {l['bezirk']}")
+    except Exception as e:
+        logger.error(f"Error scraping wgf: {e}")
+    return listings
+
+
+# ─── gewo Freitaler Wohnungsgenossenschaft ────────────────────
+# https://www.gewo-freital.de/mieten/wohnungen-suchen
+# Static HTML (TYPO3). Also covers Wilsdruff, Bannewitz, Rabenau and
+# Dresden. The list shows Kaltmiete only; Warmmiete comes from each detail
+# page. Only the first result page is read ("Seite 1 von 1" when built).
+
+async def scrape_gewo():
+    listings = []
+    domain = "https://www.gewo-freital.de"
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": UA}) as client:
+            response = await client.get(f"{domain}/mieten/wohnungen-suchen")
+            if response.status_code != 200:
+                logger.warning(f"gewo: page returned HTTP {response.status_code}")
+                return listings
+
+            soup = BeautifulSoup(response.text, "html.parser")
+            pages = re.search(r'Seite\s+1\s+von\s+(\d+)', soup.get_text(" ", strip=True))
+            if pages and int(pages.group(1)) > 1:
+                logger.warning(f"gewo: {pages.group(1)} result pages, only the first is scraped")
+
+            basics = []
+            for item in soup.select("article.immo-card"):
+                try:
+                    link_el = item.select_one("h3 a[href]")
+                    if not link_el:
+                        continue
+                    # "Freital – Zauckerode • Wohnung" or "Wilsdruff • Wohnung"
+                    loc_el = item.select_one(".card-body > div")
+                    loc = " ".join(loc_el.get_text(" ", strip=True).split()) if loc_el else ""
+                    ort, _, art = loc.partition("•")
+                    if art.strip() and "wohnung" not in art.lower():
+                        continue
+                    stadt, _, teil = ort.partition("–")
+                    stadt, teil = stadt.strip() or "Freital", teil.strip()
+                    footer = [s.get_text(" ", strip=True) for s in item.select(".card-footer span")]
+
+                    basics.append({
+                        "titel": link_el.get_text(strip=True),
+                        "preis": None,
+                        "zimmer": next((parse_zimmer(f) for f in footer if "Zi" in f), None),
+                        "groesse": next((f.replace("m²", "").strip() for f in footer if "m²" in f), "?"),
+                        "bezirk": f"{teil}, {stadt}" if teil else stadt,
+                        "plz": "",
+                        "wbs": False,
+                        "url": resolve_url(link_el["href"], domain),
+                        "bild": extract_img(item, domain),
+                        "anbieter": "gewo Freital",
+                    })
+                except Exception as e:
+                    logger.warning(f"Error parsing gewo card: {e}")
+            logger.info(f"gewo: found {len(basics)} raw items")
+
+            async def _enrich(l):
+                try:
+                    r = await client.get(l["url"])
+                    text = BeautifulSoup(r.text, "html.parser").get_text(" ", strip=True)
+                    m = re.search(r'Gesamtmiete \(Warm\)\s*([\d.,]+)\s*€', text)
+                    l["preis"] = parse_preis(m.group(1)) if m else None
+                    l["wbs"] = mentions_wbs(text)
+                except Exception as e:
+                    logger.warning(f"gewo: detail fetch failed for {l['url']}: {e}")
+                return l
+
+            listings = list(await asyncio.gather(*[_enrich(l) for l in basics]))
+            for l in listings:
+                logger.info(f"gewo parsed: {l['titel']} | {l['zimmer']} Zi | {l['groesse']} | {l['preis']}€ | {l['bezirk']}")
+    except Exception as e:
+        logger.error(f"Error scraping gewo: {e}")
+    return listings
+
+
+# ─── WBV Coswig ───────────────────────────────────────────────
+# https://www.wbv-coswig.de/mietwohnungen-suchen/
+# Static HTML, everything (incl. Gesamtmiete) on one page. It shows 5 per
+# page, but the paging form accepts a higher limit. There are no detail
+# pages, so "url" is each flat's Exposé PDF, which has a stable flat_id.
+
+async def scrape_wbv():
+    listings = []
+    domain = "https://www.wbv-coswig.de"
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": UA}) as client:
+            response = await client.post(f"{domain}/mietwohnungen-suchen/", data={
+                "vorwaerts": "1", "start": "0", "limit": "100",
+                "my_region": "x", "my_zimmer": "x", "my_mietpreis": "x", "my_wohnflaeche": "x",
+            })
+            if response.status_code != 200:
+                logger.warning(f"wbv: page returned HTTP {response.status_code}")
+                return listings
+
+            soup = BeautifulSoup(response.text, "html.parser")
+            items = soup.select("div.immo_aktive")
+            logger.info(f"wbv: found {len(items)} raw items")
+
+            for item in items:
+                try:
+                    h2 = item.select_one("h2")
+                    pdf = h2.select_one("a[href*='flat_id=']") if h2 else None
+                    if not pdf:
+                        continue
+                    facts = {}
+                    for h3 in item.select("h3"):
+                        label = h3.find_next_sibling("span")
+                        if label:
+                            facts[label.get_text(strip=True)] = h3.get_text(strip=True)
+                    text = item.get_text(" ", strip=True)
+                    plz_match = re.search(r'\b(01\d{3})\s+Coswig', text)
+                    gebiet = re.search(r'Wohngebiet:\s*(.+?)\s+Objektzustand', text)
+                    titel = h2.get_text(" ", strip=True).split("|")[0].strip()
+
+                    listing = {
+                        "titel": titel or "WBV Wohnung",
+                        "preis": parse_preis(facts.get("Gesamtmiete")),
+                        "zimmer": parse_zimmer(facts.get("Zimmer")),
+                        "groesse": facts.get("Wohnfläche", "?").replace("m²", "").strip(),
+                        "bezirk": f"{gebiet.group(1)}, Coswig" if gebiet else "Coswig",
+                        "plz": plz_match.group(1) if plz_match else "",
+                        "wbs": mentions_wbs(text),
+                        "url": pdf["href"],
+                        "bild": extract_img(item, domain),
+                        "anbieter": "WBV Coswig",
+                    }
+                    listings.append(listing)
+                    logger.info(f"wbv parsed: {titel} | {listing['zimmer']} Zi | {listing['groesse']} | {listing['preis']}€ | {listing['bezirk']}")
+                except Exception as e:
+                    logger.warning(f"Error parsing wbv item: {e}")
+    except Exception as e:
+        logger.error(f"Error scraping wbv: {e}")
+    return listings
+
+
+# ─── WIR Wohnen in Radebeul ───────────────────────────────────
+# https://wir-radebeul.de/fuer-interessenten/ embeds a FIO portal iframe,
+# which is server-rendered and read directly here. When this was built it
+# held only parking spaces (skipped), so list and exposé structure are real
+# but the rent/room labels of an actual flat are NOT verified. Check them
+# once a flat is online. If only a Kaltmiete is shown, "preis" stays None.
+
+FIO_RADEBEUL = "https://immo.fio.de/dffe0728-f6a3-4d3a-a975-4983fbd4a3bd/a02ddf02-a12c-4747-8be2-7df1ae024590/list/1"
+NOT_A_FLAT = re.compile(r'stellplatz|garage|carport|gewerbe|büro|laden|lager|praxis|grundstück|garten$', re.I)
+
+
+async def scrape_wir():
+    listings = []
+    domain = "https://immo.fio.de"
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": UA}) as client:
+            response = await client.get(FIO_RADEBEUL)
+            if response.status_code != 200:
+                logger.warning(f"wir: page returned HTTP {response.status_code}")
+                return listings
+
+            soup = BeautifulSoup(response.text, "html.parser")
+            items = soup.select("li.fio-estate-list-tile")
+            basics = []
+            for item in items:
+                try:
+                    link_el = item.select_one("a.fio-estate-link[href]")
+                    if not link_el:
+                        continue
+                    loc_el = item.select_one("[data-testid=estateLocation]")
+                    ort, _, art = (loc_el.get_text(strip=True) if loc_el else "").partition(",")
+                    badge = item.select_one("[data-testid=priceBadge]")
+                    if NOT_A_FLAT.search(art) or (badge and "miete" not in badge.get_text().lower()):
+                        continue
+                    title_el = item.select_one(".fio-estate-title")
+                    basics.append({
+                        "titel": title_el.get_text(strip=True) if title_el else "WIR Wohnung",
+                        "preis": None,
+                        "zimmer": None,
+                        "groesse": "?",
+                        "bezirk": ort.strip() or "Radebeul",
+                        "plz": "",
+                        "wbs": False,
+                        "url": resolve_url(link_el["href"], domain),
+                        "bild": extract_img(item, domain),
+                        "anbieter": "WIR Radebeul",
+                    })
+                except Exception as e:
+                    logger.warning(f"Error parsing wir item: {e}")
+            logger.info(f"wir: found {len(items)} raw items, {len(basics)} flats")
+
+            async def _enrich(l):
+                try:
+                    r = await client.get(l["url"])
+                    s = BeautifulSoup(r.text, "html.parser")
+                    facts = {}
+                    for dt in s.select("dt"):
+                        dd = dt.find_next_sibling("dd")
+                        if dd:
+                            facts.setdefault(dt.get_text(strip=True).lower(), dd.get_text(" ", strip=True))
+
+                    def fact(*names):
+                        return next((v for n in names for k, v in facts.items() if n in k), None)
+
+                    l["preis"] = parse_preis(fact("warmmiete", "gesamtmiete"))
+                    l["zimmer"] = parse_zimmer(fact("zimmer"))
+                    l["groesse"] = (fact("wohnfläche") or "?").replace("ca.", "").replace("m²", "").strip()
+                    plz_el = s.select_one("[property='schema:postalCode']")
+                    l["plz"] = plz_el.get_text(strip=True) if plz_el else ""
+                    l["wbs"] = mentions_wbs(s.get_text(" ", strip=True))
+                except Exception as e:
+                    logger.warning(f"wir: detail fetch failed for {l['url']}: {e}")
+                return l
+
+            listings = list(await asyncio.gather(*[_enrich(l) for l in basics]))
+            for l in listings:
+                logger.info(f"wir parsed: {l['titel']} | {l['zimmer']} Zi | {l['groesse']} | {l['preis']}€ | {l['plz']} {l['bezirk']}")
+    except Exception as e:
+        logger.error(f"Error scraping wir: {e}")
+    return listings
+
+
 # ─── Wohnungsgenossenschaft Johannstadt (wgj.de) ──────────────
 # NOT IMPLEMENTED. wgj.de/wohnungen.html currently shows 0 listings, and the
 # only real sample found (an August 2024 archive snapshot) only exposed
@@ -514,7 +809,10 @@ async def scrape_vonovia():
 # requests) to find how the exposé is actually loaded.
 
 
-SCRAPER_NAMES = ["WiD", "SWG", "WGS", "Aufbau", "Vonovia"]
+SCRAPER_NAMES = [
+    "WiD", "SWG", "WGS", "Aufbau", "Vonovia",
+    "WGF Freital", "gewo Freital", "WBV Coswig", "WIR Radebeul",
+]
 
 
 async def run_scraper(supabase_url, supabase_key):
@@ -533,6 +831,10 @@ async def run_scraper(supabase_url, supabase_key):
         scrape_wgs(),
         scrape_aufbau(),
         scrape_vonovia(),
+        scrape_wgf(),
+        scrape_gewo(),
+        scrape_wbv(),
+        scrape_wir(),
         return_exceptions=True,
     )
 

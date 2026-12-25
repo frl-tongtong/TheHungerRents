@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-TheHungerRents is a Telegram bot that scrapes five Dresden landlords (WiD, SWG, WGS, WG Aufbau, Vonovia) every 2 minutes and sends a message when a new listing matches the user's criteria. It started as a multi-user Berlin bot and now runs for a single user in Dresden; the code still loops over all active users. User-facing bot text is German.
+TheHungerRents is a Telegram bot that scrapes nine landlords in Dresden (WiD, SWG, WGS, WG Aufbau, Vonovia) and nearby towns (WGF and gewo in Freital, WBV Coswig, WIR Radebeul) every 2 minutes and sends a message when a new listing matches the user's criteria. It started as a multi-user Berlin bot and now runs for a single user in Dresden; the code still loops over all active users. User-facing bot text is German.
 
 ## Environment Variables
 
@@ -35,7 +35,7 @@ python test_pipeline.py -v   # real scraping + fake users; no DB, no messages, n
 SUPABASE_URL=... SUPABASE_KEY=... python test_filter.py -v   # real user preferences against canary listings; sends nothing
 ```
 
-Run `test_pipeline.py` after any scraper or filter change. WGS and Aufbau may legitimately return 0 listings.
+Run `test_pipeline.py` after any scraper or filter change. WGS, Aufbau and WIR Radebeul may legitimately return 0 listings.
 
 ## Deployment
 
@@ -109,7 +109,7 @@ Callback data looks like `budget:1000`, `zimmer:2+`, `wbs:yes`. `/pause` toggles
 - Skips listings above budget or below the minimum number of rooms.
 - Skips WBS listings unless the user has a WBS.
 - Unknown price or room count passes the filter.
-- There is no location filter.
+- There is no location filter: every user gets Dresden and the nearby towns.
 
 ## Scraper Details
 
@@ -119,12 +119,16 @@ All scrapers use `httpx`, with BeautifulSoup for HTML; no headless browser is ne
 - **SWG** — Static HTML. District, PLZ and WBS come from each detail page.
 - **WGS** — Static HTML. Selectors come from an archived 2024 page and still need checking against a live listing. `wbs` is always `False`: "WBS 70" on this site is a building type, not the permit.
 - **WG Aufbau** — Static HTML. Selectors come from an archived April 2026 page and still need checking against a live listing. Warmmiete comes from the detail page; `wbs` is always `False`.
-- **Vonovia** — JSON API with a token from `/api/real-estate/search-token`, paginated by 15. Warmmiete comes from the detail page; `wbs` is always `False`.
+- **Vonovia** — JSON API with a token from `/api/real-estate/search-token`, paginated by 15. Searches 25 km around Dresden (`VONOVIA_AREA`). Warmmiete comes from the detail page; `wbs` is always `False`.
+- **WGF Freital** — Static HTML. Warmmiete comes from the detail page. The address is added to the URL as a fragment because the slugs could be reused.
+- **gewo Freital** — Static HTML; also covers Wilsdruff, Bannewitz, Rabenau and Dresden. Warmmiete comes from the detail page. Only the first result page is read; more pages log a warning.
+- **WBV Coswig** — Static HTML via one POST. There are no detail pages, so `url` is the Exposé PDF.
+- **WIR Radebeul** — Server-rendered FIO portal (`immo.fio.de`). Parking spaces are skipped. No flat was online when it was built, so price and room labels still need checking against a live listing.
 - **WGJ (wgj.de)** — Deliberately not implemented; see the comment in `scraper.py`.
 
 ### Adding a Landlord
 
 1. Add the `scrape_*` function in `scraper.py`, then add it to `SCRAPER_NAMES` and the `gather()` call in `run_scraper()`, in the same order.
 2. Set `anbieter` to the same name as in `SCRAPER_NAMES`; new-listing counts are matched on it.
-3. In `main.py`, update `_provider_from_url()` and `all_providers` in `daily_message()`.
+3. In `main.py`, update `_provider_from_url()`.
 4. Add it to `resend_to_user.py` and `test_pipeline.py`.

@@ -11,7 +11,7 @@ from telegram.ext import (
     MessageHandler, filters,
     ContextTypes, ConversationHandler
 )
-from scraper import run_scraper
+from scraper import run_scraper, SCRAPER_NAMES
 from filters import filter_listing
 
 import sentry_sdk
@@ -167,7 +167,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(
         f"🏠 Willkommen bei *TheHungerRents*, {user.first_name}!\n\n"
-        "Ich durchsuche Dresdner Hausverwaltungsseiten nach neuen Wohnungen "
+        "Ich durchsuche Hausverwaltungsseiten in Dresden und Umgebung nach neuen Wohnungen "
         "und schicke dir sofort eine Nachricht wenn etwas Passendes auftaucht.\n\n"
         "Lass uns kurz deine Suchpräferenzen einstellen!",
         parse_mode="Markdown"
@@ -358,6 +358,10 @@ def _provider_from_url(url: str) -> str:
     if "wgs-dresden.de" in url: return "WGS"
     if "wgaufbau-dresden.de" in url: return "Aufbau"
     if "vonovia.de" in url: return "Vonovia"
+    if "wgf-freital.de" in url: return "WGF Freital"
+    if "gewo-freital.de" in url: return "gewo Freital"
+    if "wbv-coswig" in url: return "WBV Coswig"
+    if "immo.fio.de" in url: return "WIR Radebeul"
     return "Sonstige"
 
 
@@ -396,9 +400,8 @@ async def daily_message(context: ContextTypes.DEFAULT_TYPE):
                     p = _provider_from_url(item.get("url", ""))
                     by_provider.setdefault(p, []).append(item.get("titel", "?"))
 
-                all_providers = ["WiD", "SWG", "WGS", "Aufbau", "Vonovia"]
                 lines = [f"*Neue Listings letzte 24h: {len(recent)}*"]
-                for p in all_providers:
+                for p in SCRAPER_NAMES:
                     titles = by_provider.get(p, [])
                     if titles:
                         lines.append(f"✅ {p}: {len(titles)}")
