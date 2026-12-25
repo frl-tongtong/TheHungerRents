@@ -19,7 +19,10 @@ Optional:
 
 ## Running Locally
 
+Use Python 3.12, the same version as the `Dockerfile`.
+
 ```bash
+python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 TELEGRAM_TOKEN=... SUPABASE_URL=... SUPABASE_KEY=... python main.py
 ```
@@ -28,14 +31,23 @@ Use a separate test bot token and Supabase project. With the production token, l
 
 ## Tests
 
-These are scripts, not a pytest suite:
+Offline pytest suite in `tests/`; needs no network or credentials:
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+All HTTP (scrapers, Supabase, Telegram) goes to the `FakeWeb` fixture in `tests/conftest.py`, and a request without a fake route fails the test. The WiD, WGS, Aufbau and WIR samples in `tests/test_scrapers.py` are written from the selectors, not from live pages; replace them once real listings are online.
+
+Two scripts check against live services instead. They print warnings but don't fail on them:
 
 ```bash
 python test_pipeline.py -v   # real scraping + fake users; no DB, no messages, no env vars needed
 SUPABASE_URL=... SUPABASE_KEY=... python test_filter.py -v   # real user preferences against canary listings; sends nothing
 ```
 
-Run `test_pipeline.py` after any scraper or filter change. WGS, Aufbau and WIR Radebeul may legitimately return 0 listings.
+Run `pytest` after any change, and also `test_pipeline.py` after a scraper change. WGS, Aufbau and WIR Radebeul may legitimately return 0 listings.
 
 ## Deployment
 
@@ -79,6 +91,8 @@ Listings are marked as seen whether or not they match anyone. `scraper_job` ther
 
 ### Supabase Schema (REST API, no ORM)
 
+`schema.sql` creates both tables; run it once in the SQL editor of a new Supabase project. It was written from the code, not exported from production, so the live tables may differ. Keep it up to date when adding columns.
+
 **`user_preferences`:**
 ```python
 { "user_id": str, "budget": int,  # Warmmiete; 99999 = egal
@@ -94,7 +108,7 @@ Listings are marked as seen whether or not they match anyone. `scraper_job` ther
   "bild": str | None, "anbieter": str }
 ```
 
-Database helpers in `main.py`: `db_get()` (returns `None` on failure, `[]` if empty), `db_upsert()`, `db_update()`.
+Database helpers in `main.py`: `db_get()` (returns `None` on failure, `[]` if empty), `db_upsert()` and `db_update()` (return `False` on failure; tell the user when a save fails).
 
 ### Conversation State Machine
 
@@ -116,7 +130,7 @@ Callback data looks like `budget:1000`, `zimmer:2+`, `wbs:yes`. `/pause` toggles
 All scrapers use `httpx`, with BeautifulSoup for HTML; no headless browser is needed. `preis` must be the **Warmmiete**. Several sites show the Kaltmiete in their list view, so check against a detail page.
 
 - **WiD** — Static HTML. No price on the list page, so `preis` is always `None`.
-- **SWG** — Static HTML. District, PLZ and WBS come from each detail page.
+- **SWG** — Static HTML. District and WBS come from each detail page. `plz` is always empty: the only PLZ on the page is SWG's own office address.
 - **WGS** — Static HTML. Selectors come from an archived 2024 page and still need checking against a live listing. `wbs` is always `False`: "WBS 70" on this site is a building type, not the permit.
 - **WG Aufbau** — Static HTML. Selectors come from an archived April 2026 page and still need checking against a live listing. Warmmiete comes from the detail page; `wbs` is always `False`.
 - **Vonovia** — JSON API with a token from `/api/real-estate/search-token`, paginated by 15. Searches 25 km around Dresden (`VONOVIA_AREA`). Warmmiete comes from the detail page; `wbs` is always `False`.
@@ -132,3 +146,4 @@ All scrapers use `httpx`, with BeautifulSoup for HTML; no headless browser is ne
 2. Set `anbieter` to the same name as in `SCRAPER_NAMES`; new-listing counts are matched on it.
 3. In `main.py`, update `_provider_from_url()`.
 4. Add it to `resend_to_user.py` and `test_pipeline.py`.
+5. Add a sample page to `tests/test_scrapers.py`, its entry page to `ENTRY_PAGES`, and its URL to `test_provider_from_url`.
